@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "amadeus-local-console"
+version = "1.0.0"
+description = "Terminal-based Amadeus GDS cryptic command emulator with local SQLite/JSON persistence and optional Flightradar24 API v1 integration."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+color = ["colorama>=0.4.6"]
+
+[project.scripts]
+amadeus = "amadeus_emu.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["amadeus_emu*"]

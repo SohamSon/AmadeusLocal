@@ -1,0 +1,3 @@
+# Core emulator runs on Python 3.10+ standard library only (zero required installs).
+# Optional for enhanced ANSI color support on Windows:
+colorama>=0.4.6
