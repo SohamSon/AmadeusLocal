@@ -318,6 +318,76 @@ class AmadeusEmulatorTests(unittest.TestCase):
         finally:
             legacy_db.close()
 
+    def test_fm_and_compact_ticket_elements(self) -> None:
+        out, ok = self.engine.execute_line(
+            "AN15JULDELDXB/AEK;SS1Y1;NM1TEST/PAX MR;AP DEL 9999999999;TKOK;RF PAX;ER;FXP"
+        )
+        self.assertTrue(ok, out)
+
+        for cmd, expected in [
+            ("FM0", "ADDED FM 0"),
+            ("FM5", "ADDED FM 5"),
+            ("FM20", "ADDED FM 20"),
+            ("FM 5.5", "ADDED FM 5.5"),
+            ("FM*7", "ADDED FM 7"),
+            ("FM5%", "ADDED FM 5"),
+            ("FM500A", "ADDED FM 500A"),
+            ("FPCASH", "ADDED FP CASH"),
+            ("FVEK", "ADDED FV EK"),
+        ]:
+            out, ok = self.engine.execute_line(cmd)
+            self.assertTrue(ok, f"Failed {cmd}: {out}")
+            self.assertEqual(out, expected)
+
+        out, ok = self.engine.execute_line("FMO")
+        self.assertFalse(ok)
+        self.assertIn("CHECK FM ENTRY", out)
+
+        # Flat amount commission displays without '%' and writes exact amount to sales_journal
+        out, ok = self.engine.execute_line("TTP")
+        self.assertTrue(ok, out)
+        tkt_no = self.engine.area.last_ticket
+        out, ok = self.engine.execute_line(f"TWD/TKT{tkt_no}")
+        self.assertTrue(ok, out)
+        self.assertIn("COMM: 500A ", out)
+        self.assertNotIn("500A%", out)
+        row = self.engine.db.conn.execute(
+            "SELECT commission FROM sales_journal WHERE ticket_number=?", (tkt_no,)
+        ).fetchone()
+        self.assertEqual(row["commission"], 500.0)
+
+    def test_uppercase_terminal_input(self) -> None:
+        from amadeus_emu.cli import _format_typed_char, read_uppercase_line
+
+        self.assertEqual(_format_typed_char("a", "an15jul"), "A")
+        self.assertEqual(_format_typed_char("x", "fr24 key AbC"), "x")
+        self.assertEqual(_format_typed_char("p", "fr24 import /tmp/"), "p")
+        self.assertEqual(_format_typed_char("d", "fr24 key AbC;an"), "D")
+
+        # Non-TTY fallback uppercases normal commands while preserving FR24 KEY/IMPORT args
+        with patch("sys.stdin.isatty", return_value=False), patch("builtins.input", return_value="an15juldeldxb;fm5"):
+            self.assertEqual(read_uppercase_line("A> "), "AN15JULDELDXB;FM5")
+        with patch("sys.stdin.isatty", return_value=False), patch("builtins.input", return_value="fr24 key AbCdEf123"):
+            self.assertEqual(read_uppercase_line("A> "), "FR24 KEY AbCdEf123")
+        with patch("sys.stdin.isatty", return_value=False), patch("builtins.input", return_value="fr24 import C:\\Temp\\MyDump.json"):
+            self.assertEqual(read_uppercase_line("A> "), "FR24 IMPORT C:\\Temp\\MyDump.json")
+
+        # Interactive Windows msvcrt path echoes uppercase live and handles backspace
+        keys = iter(["a", "n", "1", "x", "\x08", "5", "\r"])
+        buf_out = MagicMock()
+        with (
+            patch("sys.stdin.isatty", return_value=True),
+            patch("sys.stdout.isatty", return_value=True),
+            patch("sys.stdout", buf_out),
+            patch("os.name", "nt"),
+            patch("msvcrt.getwch", side_effect=lambda: next(keys)),
+        ):
+            line = read_uppercase_line("A> ", [])
+        self.assertEqual(line, "AN15")
+        written = "".join(call.args[0] for call in buf_out.write.call_args_list)
+        self.assertIn("AN1X", written)
+        self.assertIn("5", written)
+
 
 if __name__ == "__main__":
     unittest.main()

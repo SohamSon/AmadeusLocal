@@ -436,7 +436,7 @@ class AmadeusEngine:
             return self._cmd_ffn(cmd, up)
         if up.startswith("ST/"):
             return self._cmd_st(up)
-        if re.match(r"^(FP|FM|FV|FE|FT|FHE|FHM)\b", up):
+        if re.match(r"^(FHE|FHM|FP|FM|FV|FE|FT)(?:\s|$|[A-Z0-9*\-/.])", up):
             return self._cmd_ticket_elem(cmd, up)
 
         # Element modification e.g. 5/NEW TEXT
@@ -1455,6 +1455,11 @@ class AmadeusEngine:
                 if not body:
                     return f"CHECK {prefix} ENTRY", False
                 clean, pr, sr = parse_refs(body)
+                if prefix == "FM":
+                    fm_norm = clean.upper().replace(" ", "")
+                    if not re.fullmatch(r"\*?\d+(?:\.\d+)?[%A]?", fm_norm):
+                        return "CHECK FM ENTRY - USE E.G. FM5, FM0, FM5.5, FM*5, OR FM500A", False
+                    clean = fm_norm.lstrip("*").rstrip("%")
                 if prefix in {"FP", "FM", "FV"} and not pr:
                     self.area.pnr["elements"] = [e for e in self.area.pnr["elements"] if e["elem_type"] != prefix]
                 self._add_element(prefix, clean.upper(), raw, pr, sr)
@@ -2389,8 +2394,11 @@ class AmadeusEngine:
                     ),
                 )
             comm_val = 0.0
-            if comm.replace(".", "", 1).isdigit():
-                comm_val = round(base_amt * float(comm) / 100.0, 2)
+            comm_norm = comm.upper().lstrip("*").rstrip("%")
+            if comm_norm.endswith("A") and comm_norm[:-1].replace(".", "", 1).isdigit():
+                comm_val = round(float(comm_norm[:-1]), 2)
+            elif comm_norm.replace(".", "", 1).isdigit():
+                comm_val = round(base_amt * float(comm_norm) / 100.0, 2)
             self.db.conn.execute(
                 """
                 INSERT INTO sales_journal (
@@ -2456,11 +2464,14 @@ class AmadeusEngine:
         ).fetchall()
         taxes = json.loads(row["taxes_json"])
         self.area.last_ticket = tkt_no
+        comm_disp = str(row["commission"])
+        if not comm_disp.upper().endswith(("A", "%")):
+            comm_disp += "%"
         lines = [
             f"** E-TICKET DISPLAY  TKT-{row['ticket_number']}  [{row['status']}]",
             f"  LOCATOR : {row['locator']}   OFFICE: {row['office_id']}   SIGN: {row['agent_sine']}   DATE: {row['issue_date']}",
             f"  PASSNGR : {row['pax_name']}   VAL CARRIER: {row['validating_carrier']}",
-            f"  FOP     : {row['fop']}   COMM: {row['commission']}%   TOUR: {row['tour_code'] or '-'}",
+            f"  FOP     : {row['fop']}   COMM: {comm_disp}   TOUR: {row['tour_code'] or '-'}",
             f"  ENDORSE : {row['endorsement']}",
             "  --- COUPONS ---",
             "  CPN  FLT      CLS  DATE   OD      DEP   FB          BAG  ST",
