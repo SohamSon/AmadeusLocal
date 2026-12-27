@@ -11,6 +11,7 @@ from .config import Config
 from .db import LocalDB
 from .engine import AmadeusEngine
 from .formatter import Formatter
+from .gui import launch_gui
 from .seed_data import seed_database
 
 
@@ -34,9 +35,16 @@ _CASE_SENSITIVE_PREFIXES = ("FR24 KEY ", "FR24 IMPORT ")
 
 
 def _should_preserve_case(prefix: str) -> bool:
-    """Preserve argument case for API tokens and file paths (which may be case-sensitive)."""
-    seg = prefix.rsplit(";", 1)[-1].lstrip().upper()
-    return any(seg.startswith(p) for p in _CASE_SENSITIVE_PREFIXES)
+    """Preserve argument case for API tokens, file paths, and local agent passwords."""
+    seg = prefix.rsplit(";", 1)[-1].lstrip()
+    up = seg.upper()
+    if any(up.startswith(p) for p in _CASE_SENSITIVE_PREFIXES):
+        return True
+    if up.startswith("JI ") and seg.count("/") >= 2:
+        return True
+    if up.startswith("AGENT CREATE ") and (len(seg.split()) >= 5 or (len(seg.split()) == 4 and seg.endswith(" "))):
+        return True
+    return False
 
 
 def _format_typed_char(ch: str, prefix: str) -> str:
@@ -250,6 +258,9 @@ def run_repl(engine: AmadeusEngine) -> int:
             if engine.clear_screen:
                 clear_terminal()
                 engine.clear_screen = False
+            if engine.launch_gui_requested:
+                engine.launch_gui_requested = False
+                launch_gui(engine.config, engine.db)
             if out:
                 print(engine.fmt.style_output(out, ok=ok))
                 print()
@@ -317,9 +328,20 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Suppress echoed prompts in --cmd / --script mode.",
     )
+    parser.add_argument(
+        "--gui",
+        action="store_true",
+        help="Open the graphical local PNRs, E-Tickets, Refunds, EMDs, Files & Agents viewer.",
+    )
     args = parser.parse_args(argv)
 
     engine = build_engine(db_path=args.db, theme=args.theme, data_dir=args.data_dir)
+    if args.gui:
+        try:
+            launch_gui(engine.config, engine.db)
+        finally:
+            engine.db.close()
+        return 0
     if args.cmd:
         return run_commands(engine, args.cmd, quiet=args.quiet)
     if args.script:

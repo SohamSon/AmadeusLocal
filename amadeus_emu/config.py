@@ -111,6 +111,12 @@ class Config:
     fr24_timeout: int = 12
     fr24_base_url: str = FR24_BASE_URL
     auto_snapshot: bool = True
+    live_network: bool = False
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_pass: str = ""
+    smtp_from: str = ""
 
     @property
     def pnrs_dir(self) -> Path:
@@ -119,6 +125,22 @@ class Config:
     @property
     def tickets_dir(self) -> Path:
         return self.data_dir / "tickets"
+
+    @property
+    def emds_dir(self) -> Path:
+        return self.data_dir / "emds"
+
+    @property
+    def vouchers_dir(self) -> Path:
+        return self.data_dir / "vouchers"
+
+    @property
+    def emails_dir(self) -> Path:
+        return self.data_dir / "emails"
+
+    @property
+    def prints_dir(self) -> Path:
+        return self.data_dir / "prints"
 
     @property
     def exports_dir(self) -> Path:
@@ -132,6 +154,10 @@ class Config:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.pnrs_dir.mkdir(parents=True, exist_ok=True)
         self.tickets_dir.mkdir(parents=True, exist_ok=True)
+        self.emds_dir.mkdir(parents=True, exist_ok=True)
+        self.vouchers_dir.mkdir(parents=True, exist_ok=True)
+        self.emails_dir.mkdir(parents=True, exist_ok=True)
+        self.prints_dir.mkdir(parents=True, exist_ok=True)
         self.exports_dir.mkdir(parents=True, exist_ok=True)
         self.backups_dir.mkdir(parents=True, exist_ok=True)
 
@@ -159,6 +185,12 @@ class Config:
             fr24_env=os.environ.get("FR24_ENV", "sandbox").strip().lower() or "sandbox",
             fr24_timeout=int(os.environ.get("FR24_TIMEOUT", "12") or "12"),
             auto_snapshot=os.environ.get("AMADEUS_AUTO_SNAPSHOT", "1").strip() not in {"0", "false", "no"},
+            live_network=os.environ.get("AMADEUS_LIVE_NETWORK", "0").strip() in {"1", "true", "yes"},
+            smtp_host=os.environ.get("AMADEUS_SMTP_HOST", "").strip(),
+            smtp_port=int(os.environ.get("AMADEUS_SMTP_PORT", "587") or "587"),
+            smtp_user=os.environ.get("AMADEUS_SMTP_USER", "").strip(),
+            smtp_pass=os.environ.get("AMADEUS_SMTP_PASS", "").strip(),
+            smtp_from=os.environ.get("AMADEUS_SMTP_FROM", "").strip(),
         )
         cfg.ensure_dirs()
         return cfg

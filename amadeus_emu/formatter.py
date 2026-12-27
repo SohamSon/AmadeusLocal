@@ -125,7 +125,7 @@ class Formatter:
         text = "\n".join(
             [
                 bar,
-                "  AMADEUS SELLING PLATFORM CRYPTIC EMULATOR  v1.0  (LOCAL TERMINAL)",
+                "  AMADEUS SELLING PLATFORM CRYPTIC EMULATOR  v2.0.0  (LOCAL TERMINAL)",
                 f"  OFFICE: {office_id:<12} SIGN: {agent_sine:<8} AREA: {area}   FR24: {fr24_status}",
                 f"  LOCAL DB: {db_path}",
                 "  Type HE for full command help | FR24 STATUS | DB STATUS | QUIT",

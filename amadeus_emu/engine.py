@@ -12,8 +12,47 @@ from zoneinfo import ZoneInfo
 
 from .config import Config, mask_secret, save_env_values
 from .db import LocalDB, utc_now_iso
+from .emd_atc import (
+    cmd_atc_price,
+    cmd_egvd,
+    cmd_ewd,
+    cmd_fqf,
+    cmd_fqq,
+    cmd_fwr,
+    cmd_fxg,
+    cmd_fxk,
+    cmd_tgad,
+    cmd_tmc,
+    cmd_tmi,
+    cmd_tmx,
+    cmd_tqm,
+    cmd_tqr,
+    cmd_tth,
+    cmd_ttm,
+    cmd_twh,
+)
+from .extra_data import FARE_FAMILIES
 from .formatter import Formatter
 from .fr24_client import FR24Client, FR24Error
+from .hotel_car import (
+    cmd_car_avail,
+    cmd_car_list,
+    cmd_car_policy,
+    cmd_car_rate_features,
+    cmd_car_rtsvcc,
+    cmd_car_sell,
+    cmd_car_voucher,
+    cmd_gg_car,
+    cmd_gg_hotel,
+    cmd_hotel_avail,
+    cmd_hotel_features,
+    cmd_hotel_help,
+    cmd_hotel_list,
+    cmd_hotel_pricing,
+    cmd_hotel_rtsvch,
+    cmd_hotel_sell,
+)
+from .network import deliver_itinerary_email, sync_live_currency_rates
 from .parser import (
     DAY_ABBR,
     expand_number_list,
@@ -95,7 +134,23 @@ class WorkArea:
     queue_items: list[dict[str, Any]] = field(default_factory=list)
     queue_idx: int = 0
     last_ticket: str = ""
+    last_emd: str = ""
     last_refund_calc: dict[str, Any] | None = None
+    last_atc_panel: dict[str, Any] | None = None
+    last_fxp_options: list[dict[str, Any]] = field(default_factory=list)
+    last_fxa_options: list[dict[str, Any]] = field(default_factory=list)
+    last_screen: str = ""
+    last_report_text: str = ""
+    last_report_type: str = "TJQ"
+    last_hotel_list: list[dict[str, Any]] = field(default_factory=list)
+    last_hotel_params: dict[str, Any] | None = None
+    last_hotel_property: dict[str, Any] | None = None
+    last_hotel_rates: list[dict[str, Any]] = field(default_factory=list)
+    last_car_params: dict[str, Any] | None = None
+    last_car_offers: list[dict[str, Any]] = field(default_factory=list)
+    pending_qr: tuple[str, datetime] | None = None
+    pending_split_child: str = ""
+    group_info: dict[str, Any] | None = None
 
     def clear_pnr(self) -> None:
         self.pnr = _empty_pnr()
@@ -113,12 +168,17 @@ HELP_TOPICS: dict[str, str] = {
   HE PNR     Sell Seats, Names, Contacts, SSR, OSI, Remarks, Save, Split
   HE FARE    Fare Display (FQD), FQP, Pricing (FXP/FXB/FXR/FXX), TST
   HE TKT     Ticketing (TTP), E-Ticket (TWD), Void (TRDC/TWX), Refund (TRF)
-  HE QUEUE   Queues (QT/QS/QN/QD/QE/QI/QU/QX)
+  HE QUEUE   Queues (QT/QTQ/QC/QCA/QV/QS/QN/QD/QI/QF/QE/QM/QP/QB/OP/QR/QPURGE)
+  HE HTL     Hotel Reservations (HL/HA/HF/HFS/HP/RTSVCH/HS/GGHTL/HEHTL)
+  HE CAR     Car Rentals (CL/CA/CAS/CR/RTSVCC/CPO/CS/CVP/GGCAR)
+  HE EMD     EMDs, Ancillaries & TSMs (FXK/FXG/TTM/TQM/TMC/TMI/TMX/EGVD/EWD)
   HE PROF    Customer Profiles (PL/PD/PC/PM/PT)
-  HE REF     Encode/Decode (DAN/DAC/DNA/DNE/DC/DNS), MCT (DM), DD, DF, FQC, TI
+  HE REF     Encode/Decode (DAN/DAC/DNA/DC/DNS/DNE/DNC/DNH), MCT, DD, DF, FQC, TI
+  HE AGENT   Local Agent Logins (AGENT CREATE/LIST/DELETE, JI, JO, JD)
+  HE GUI     Launch graphical local PNRs/Tickets/Refunds/Files viewer (GUI)
   HE FR24    Live Flightradar24 API Integration & JSON Import
   HE DB      Local Database Inspection, Export (JSON/CSV), Backup
-  HE AREA    Work Areas (JI/JO/JD/JMA-JMF/JMB), Paging (MD/MU/MT/MB), THEME
+  HE AREA    Work Areas (JI/JO/JD/JMA-JMF/JMB), Paging (MD/MU/MT/MB/MP), THEME
 
   Chain commands with ';' e.g.:
     NM1SHARMA/AARAV MR;AP DEL 9811001122;TKOK;RF PAX;ER""",
@@ -225,12 +285,43 @@ HELP_TOPICS: dict[str, str] = {
   DB EXPORT [JSON|CSV]      Export ALL local tables to configured exports dir
   DB BACKUP                 Create a timestamped SQLite backup in backups dir""",
     "AREA": """** WORK AREAS, SESSIONS & DISPLAY
-  JI 0001AA/SU              Sign in with agent sine & duty code
+  JI 0001AA/SU              Sign in with agent sine & duty code (or JI <ID>/<SUF>/<PW>)
   JO / JD / JB              Sign out / Display work areas / Display office profile
   JMA .. JMF / JMB          Jump to work area A-F / Cycle next work area
+  MP                        Redisplay last cleared/shown screen
+  GUI                       Open graphical local PNRs/Tickets/Refunds/Files explorer
+  NET SYNC / FQC UPDATE     Refresh live FX rates (open.er-api.com -> SQLite cache)
   THEME <green|amber|connect|plain>  Change terminal color theme
   CLS / CLEAR               Clear screen
   EXIT / QUIT               Exit emulator""",
+    "HTL": """** HOTEL RESERVATIONS (17 COMMANDS)
+  HLLON / HLHLLON               Hotel list (all / by chain)
+  HALON15JUN-3 / HAHLLON15JUN-2 Hotel availability (all / by chain)
+  HA.../SR-COR / /LOW / /NR-3   Special rate / Lowest first / Multi-room
+  HA2 / HFHLLON123 / HFS2       Single property / features / from PNR seg
+  HP1 / RTSVCH                  Pricing terms / booked hotel terms
+  HS1 / /G-CCVI... / /DP-... / /SI-text   Sell room
+  GGHTLHL / HEHTL               Chain policies / Hotel help""",
+    "CAR": """** CAR RENTALS (15 COMMANDS)
+  CLPAR / CLZELHR               Car location list
+  CALHR15JUN-3/ARR-1000-1000    Car availability (CAZE... by vendor, CAS4 from seg)
+  CA.../VT-ECAR / /DO-CDG / /CD-IBM5678   Vehicle / one-way / corp discount
+  CR1 / CR1/COV / RTSVCC        Rate features / coverage / booked car terms
+  CPOZELHR /TAX /SUR /COV /VEH  Location policy
+  CS1 / /G-CCVI... / /SQ-CST    Car sell (guarantee / special equip)
+  CVP/S2/ET / GGCARZE           Car e-voucher / vendor info""",
+    "EMD": """** EMD & ANCILLARY SERVICES (8 COMMANDS + EWD)
+  FXK / FXK/AEK                 Ancillary services catalogue
+  FXG / TMC/L6/VBA              Price SSR / Create TSM from SSR
+  TQM / TMI/FP-CASH / TMX/M1    Display / Update / Delete TSM
+  TTM / TTM/M1 / EWD            Issue EMD / Display EMD
+  EGVD/CIN                      EMD-ready carriers by country""",
+    "AGENT": """** LOCAL AGENT LOGINS & ACCOUNTS
+  AGENT LIST                        List all local Agent IDs & suffixes
+  AGENT CREATE 1234AA/SU Alice pw   Create local agent login (optional password)
+  AGENT DELETE 1234AA/SU            Remove local agent login
+  JI 1234AA/SU  (or .../pw)         Sign in locally
+  JO / JD                           Sign out / Display active session & areas""",
 }
 
 
@@ -244,6 +335,7 @@ class AmadeusEngine:
         self.current_area_name = "A"
         self.should_exit = False
         self.clear_screen = False
+        self.launch_gui_requested = False
 
     @property
     def area(self) -> WorkArea:
@@ -279,6 +371,8 @@ class AmadeusEngine:
             )
             if out:
                 outputs.append(out)
+                if cmd.strip().upper() not in {"MP", "CLS", "CLEAR"}:
+                    self.area.last_screen = out
             if not ok:
                 all_ok = False
                 if len(parts) > 1:
@@ -315,17 +409,33 @@ class AmadeusEngine:
                 return f"THEME SET TO {parts[1].upper()}", True
             return "INVALID THEME - USE GREEN, AMBER, CONNECT, OR PLAIN", False
 
-        # Help
+        # GUI / local agents / live network sync
+        if up == "GUI":
+            self.launch_gui_requested = True
+            return "OPENING LOCAL AMADEUS GUI EXPLORER...", True
+        if up == "AGENT" or up.startswith("AGENT "):
+            return self._cmd_agent(cmd)
+        if up in {"NET SYNC", "FQC UPDATE"}:
+            ok_fx, cnt_fx, msg_fx = sync_live_currency_rates(self.db)
+            return msg_fx, ok_fx
+
+        # Help (check HEHTL before HE)
+        if up == "HEHTL" or up == "HE HOTEL":
+            return cmd_hotel_help()
         if up == "HE" or up == "HELP" or up.startswith("HE ") or up.startswith("HELP "):
             return self._cmd_help(up), True
 
-        # Paging
+        # Paging & screen redisplay
         if up in {"MD", "MU", "MT", "MB"}:
             return self._cmd_paging(up)
+        if up == "MP":
+            if not self.area.last_screen:
+                return "NO PREVIOUS SCREEN TO REDISPLAY", False
+            return self.area.last_screen, True
 
         # Work areas & session
         if up in {"JD", "JB", "JO", "JMB", "JM"} or re.fullmatch(r"JM[A-F]", up) or up.startswith("JI") or up.startswith("JU"):
-            return self._cmd_session(up)
+            return self._cmd_session(cmd, up)
 
         # Custom FR24 & DB extensions
         if up == "FR24" or up.startswith("FR24 "):
@@ -333,38 +443,88 @@ class AmadeusEngine:
         if up == "DB" or up.startswith("DB "):
             return self._cmd_db(cmd)
 
-        # Information pages
+        # Information pages (incl. GGHTL, GGCAR)
+        if up.startswith("GGHTL"):
+            return cmd_gg_hotel(self, up)
+        if up.startswith("GGCAR"):
+            return cmd_gg_car(self, up)
         if up.startswith("GG"):
             return self._cmd_gg(up)
 
-        # Encoding / decoding / reference
-        if re.match(r"^(DAN|DAC|DNA|DNE|DC|DNS|DD|DM|DF|FQC|TIM|TI)\b", up) or re.match(r"^(DAN|DAC|DNA|DNE|DC|DNS|DM)[A-Z0-9]", up):
+        # Interline & EMD readiness
+        if up.startswith("TGAD"):
+            return cmd_tgad(self, up)
+        if up.startswith("EGVD"):
+            return cmd_egvd(self, up)
+
+        # Encoding / decoding / reference (incl. DNC, DNH)
+        if re.match(r"^(DAN|DAC|DNA|DNE|DNC|DNH|DC|DNS|DD|DM|DF|FQC|TIM|TI)\b", up) or re.match(r"^(DAN|DAC|DNA|DNE|DNC|DNH|DC|DNS|DM|FQC)[A-Z0-9]", up):
             return self._cmd_reference(cmd, up)
 
+        # Hotel reservations (17 commands)
+        if up.startswith("HL") and len(up) >= 5:
+            return cmd_hotel_list(self, up)
+        if up.startswith("HA"):
+            return cmd_hotel_avail(self, up)
+        if up.startswith("HFS") or up.startswith("HF"):
+            return cmd_hotel_features(self, up)
+        if re.match(r"^HP\s*\d", up):
+            return cmd_hotel_pricing(self, up)
+        if up.startswith("HS"):
+            return cmd_hotel_sell(self, up)
+
+        # Car rentals (15 commands; CLS already handled above)
+        if up.startswith("CL") and len(up) >= 5:
+            return cmd_car_list(self, up)
+        if up.startswith("CAS") or up.startswith("CA"):
+            return cmd_car_avail(self, up)
+        if re.match(r"^CR\s*\d", up):
+            return cmd_car_rate_features(self, up)
+        if up.startswith("CPO"):
+            return cmd_car_policy(self, up)
+        if up.startswith("CS"):
+            return cmd_car_sell(self, up)
+        if up.startswith("CVP"):
+            return cmd_car_voucher(self, up)
+
         # Availability / schedules / timetable / change
-        if re.match(r"^(AN|AD|AA|SN|TN)\s*[A-Z0-9]", up) and not up.startswith("AN "):
+        if re.match(r"^(AN|AD|AE|AA|SN|SD|SE|SA|TN)(?:/|\s|[A-Z0-9])", up):
             return self._cmd_availability(up)
-        if re.match(r"^(AN|AD|AA|SN|TN)\s+", up):
-            return self._cmd_availability(up)
-        if up in {"MN", "MY"} or up.startswith("ACR") or re.match(r"^AC(\d|/)", up):
+        if up in {"MN", "MY"} or up.startswith("ACR") or re.match(r"^AC(?:\*|//|/|\d|[A-Z]{6})", up):
             return self._cmd_avail_change(up)
 
-        # Flight operation info & seat map
-        if re.match(r"^DO\b|^DO\d+", up):
+        # Flight operation info (FLIFO & History) & seat map/cancel
+        if re.match(r"^DO(?:\s|[A-Z0-9]|$)", up):
             return self._cmd_do(up)
-        if re.match(r"^SM\b|^SM\d+", up):
+        if re.match(r"^DH(?:\s|[A-Z0-9]|$)", up):
+            return self._cmd_dh(up)
+        if re.match(r"^SM(?:\s|[A-Z0-9]|$)", up):
             return self._cmd_sm(up)
+        if up == "SX" or up.startswith("SX/"):
+            return self._cmd_sx(up)
 
-        # Queues
-        if up in {"QT", "QTQ", "QN", "QD", "QI", "QU", "QX"} or re.match(r"^(QS|QE|QR)\s*\d", up):
+        # Queues (all 17 commands)
+        if (
+            up in {"QT", "QTQ", "QCA", "QN", "QD", "QI", "QIR", "QU", "QX", "QF", "QFR"}
+            or re.match(r"^(QC|QV|QS|QE|QM|QP|QB|QBR|QR|QPURGE)(?:\s|/|\d|$)", up)
+            or re.match(r"^QD(?:\d|[A-Z])", up)
+        ):
             return self._cmd_queue(up)
 
         # Profiles
         if up in {"PL", "PC"} or up.startswith("PD") or up.startswith("PC ") or up.startswith("PT ") or up.startswith("PM"):
             return self._cmd_profile(cmd, up)
 
+        # Post-booking service info (check BEFORE RT)
+        if up.startswith("RTSVCH"):
+            return cmd_hotel_rtsvch(self)
+        if up.startswith("RTSVCC"):
+            return cmd_car_rtsvcc(self, up)
+        if up == "RTSVC" or up.startswith("RTSVC "):
+            return self._cmd_rtsvc()
+
         # PNR Save / Ignore / Retrieve / History / Cancel / Clone / Split / Modify
-        if up in {"ER", "ET", "IG", "IR"}:
+        if up in {"ER", "ET", "EF", "IG", "IR"}:
             return self._cmd_transaction(up)
         if up == "RL":
             return self._cmd_rl()
@@ -387,17 +547,49 @@ class AmadeusEngine:
         if re.match(r"^NU\s*\d+/", up) or re.match(r"^\d+/\d+[A-Z]", up):
             return self._cmd_name_update(cmd)
 
-        # Fares / Pricing / TST
+        # EMD / Ancillary Services & TSMs
+        if up == "FXK" or up.startswith("FXK/"):
+            return cmd_fxk(self, up)
+        if up == "FXG" or up.startswith("FXG/"):
+            return cmd_fxg(self)
+        if up.startswith("TMC"):
+            return cmd_tmc(self, up)
+        if up.startswith("TQM"):
+            return cmd_tqm(self, up)
+        if up.startswith("TMI"):
+            return cmd_tmi(self, up)
+        if up.startswith("TMX"):
+            return cmd_tmx(self, up)
+        if up.startswith("TTM"):
+            return cmd_ttm(self, up)
+        if up.startswith("EWD"):
+            return cmd_ewd(self, up)
+
+        # Fares / Rules / Follow-ups / Pricing / ATC / TST
+        if up == "FQQ" or up.startswith("FQQ/"):
+            return cmd_fqq(self)
+        if up == "FQF" or re.match(r"^FQF\s*\d", up):
+            return cmd_fqf(self, up)
+        if up == "FWR" or up.startswith("FWR/"):
+            return cmd_fwr(self, up)
         if re.match(r"^(FQD|FQP|FQR|FQS|FQN)\b|^(FQD|FQP|FQR|FQS|FQN)[A-Z0-9]", up):
             return self._cmd_fares(up)
-        if re.match(r"^(FXP|FXX|FXB|FXR|FXA|FXU|FXL|FXY)\b", up):
+        if re.match(r"^(FXF|FXQ|FXE|FXO|FXI)(?:\b|/|$)", up):
+            return cmd_atc_price(self, up)
+        if up == "TQR" or up.startswith("TQR/"):
+            return cmd_tqr(self)
+        if re.match(r"^(FXP|FXX|FXB|FXR|FXA|FXU|FXL|FXY|FXT|FXZ)(?:\b|/|\d|$)", up):
             return self._cmd_price(up)
+        if up.startswith("TTH"):
+            return cmd_tth(self, up)
         if up.startswith("TQT") or up.startswith("TTE"):
             return self._cmd_tst(up)
 
-        # Ticketing / Refund / Void / Reports
+        # Ticketing / History / Refund / Void / Reports
         if up.startswith("TTP"):
             return self._cmd_ttp(up)
+        if up.startswith("TWH"):
+            return cmd_twh(self, up)
         if up.startswith("TWD"):
             return self._cmd_twd(up)
         if up == "ITR":
@@ -406,24 +598,28 @@ class AmadeusEngine:
             return self._cmd_void(up)
         if up.startswith("TRF"):
             return self._cmd_refund(up)
-        if up.startswith("TJQ") or up.startswith("TJD") or up.startswith("TJI"):
+        if up.startswith("TJQ") or up.startswith("TJD") or up.startswith("TJI") or up.startswith("TJS") or up.startswith("TJP"):
             return self._cmd_sales_report(up)
 
         # PNR Building Elements
         if up.startswith("SS"):
             return self._cmd_sell(up)
-        if up in {"SI ARNK", "SIARNK"}:
-            return self._cmd_si_arnk()
+        if re.match(r"^SI\s*ARNK", up):
+            return self._cmd_si_arnk(up)
         if up.startswith("SO ") or re.match(r"^SO[A-Z0-9]{2}", up):
             return self._cmd_so(up)
+        if re.match(r"^NG\s*\d+", up):
+            return self._cmd_ng(up)
         if up.startswith("NM"):
             return self._cmd_nm(cmd)
-        if re.match(r"^(APM|APE|APF|AP)\b|^(APM|APE|APF|AP)\-", up):
+        if re.match(r"^(APM|APE|APF|APH|APB|AP)(?:\s|-|[A-Z0-9]|$)", up):
             return self._cmd_ap(cmd, up)
         if up.startswith("TK"):
             return self._cmd_tk(up)
         if up.startswith("RF"):
             return self._cmd_rf(cmd)
+        if up.startswith("RIR"):
+            return self._cmd_rir(cmd)
         if re.match(r"^(RM|RC|RX)\b", up):
             return self._cmd_remark(cmd, up)
         if up.startswith("OP"):
@@ -486,16 +682,54 @@ class AmadeusEngine:
         self.area.page_offset = clamped
         return text, True
 
-    def _cmd_session(self, up: str) -> tuple[str, bool]:
+    def _cmd_agent(self, raw: str) -> tuple[str, bool]:
+        parts = raw.strip().split(maxsplit=5)
+        sub = parts[1].upper() if len(parts) > 1 else "LIST"
+        if sub == "LIST":
+            rows = self.db.list_agents()
+            lines = ["** LOCAL AGENT LOGINS:"]
+            for r in rows:
+                pw = "LOCKED" if r["has_password"] else "NO-PW "
+                lines.append(
+                    f"  {r['agent_id']}/{r['suffix']}  {r['display_name']:<22}  {r['office_id']:<10}  {pw}  LAST:{r['last_login_at'] or '-'}"
+                )
+            lines.append("  (AGENT CREATE <ID>/<SUF> [NAME] [PW] | AGENT DELETE <ID>/<SUF> | JI <ID>/<SUF>[/PW])")
+            return "\n".join(lines), True
+        if sub in {"CREATE", "ADD"} and len(parts) >= 3:
+            id_tok = parts[2].upper()
+            m = re.fullmatch(r"([A-Z0-9]{4,8})(?:/([A-Z]{2}))?", id_tok)
+            if not m:
+                return "USE AGENT CREATE <ID>/<SUFFIX> [NAME] [PASSWORD] E.G. AGENT CREATE 1234AA/SU ALICE SECRET", False
+            aid, suf = m.group(1), m.group(2) or "SU"
+            name = parts[3] if len(parts) >= 4 else aid
+            pw = parts[4] if len(parts) >= 5 else ""
+            ag = self.db.create_agent(aid, suf, name, self.config.office_id, pw)
+            return f"AGENT SAVED: {ag['agent_id']}/{ag['suffix']} ({ag['display_name']})  PW:{'SET' if pw else 'NONE'}", True
+        if sub in {"DELETE", "DEL", "RM"} and len(parts) >= 3:
+            m = re.fullmatch(r"([A-Z0-9]{4,8})(?:/([A-Z]{2}))?", parts[2].upper())
+            if not m:
+                return "USE AGENT DELETE <ID>/<SUFFIX>", False
+            aid, suf = m.group(1), m.group(2) or "SU"
+            if self.db.delete_agent(aid, suf):
+                return f"AGENT DELETED: {aid}/{suf}", True
+            return f"AGENT NOT FOUND: {aid}/{suf}", False
+        return "USE: AGENT LIST | AGENT CREATE <ID>/<SUF> [NAME] [PW] | AGENT DELETE <ID>/<SUF>", False
+
+    def _cmd_session(self, raw: str, up: str) -> tuple[str, bool]:
         if up == "JD":
             rows = ["WORK AREA STATUS:"]
+            ag = self.db.get_agent(self.config.agent_sine, self.config.agent_duty)
+            ag_name = f" ({ag['display_name']})" if ag and ag.get("display_name") else ""
             for name in "ABCDEF":
                 wa = self.areas[name]
                 mark = "*" if name == self.current_area_name else " "
-                st = f"PNR {wa.pnr['locator']}" if wa.pnr.get("locator") else ("DRAFT PNR" if wa.pnr["segments"] or wa.pnr["passengers"] else "EMPTY")
+                if not wa.signed_in:
+                    st = "SIGNED OUT"
+                else:
+                    st = f"PNR {wa.pnr['locator']}" if wa.pnr.get("locator") else ("DRAFT PNR" if wa.pnr["segments"] or wa.pnr["passengers"] else "EMPTY")
                 if wa.active_queue:
                     st += f" [{wa.queue_tag()}]"
-                rows.append(f" {mark} {name}  {self.config.office_id}  {self.config.agent_sine}/{self.config.agent_duty}  {st}")
+                rows.append(f" {mark} {name}  {self.config.office_id}  {self.config.agent_sine}/{self.config.agent_duty}{ag_name}  {st}")
             return "\n".join(rows), True
         if up == "JB":
             return (
@@ -511,13 +745,23 @@ class AmadeusEngine:
             self.area.clear_pnr()
             return f"SIGNED OUT OF AREA {self.current_area_name}", True
         if up.startswith("JI"):
-            m = re.match(r"^JI\s*([A-Z0-9]{4,6})(?:/([A-Z]{2}))?", up)
-            if m:
-                self.config.agent_sine = m.group(1)
-                if m.group(2):
-                    self.config.agent_duty = m.group(2)
+            m = re.match(r"^JI\s*([A-Za-z0-9]{4,8})(?:/([A-Za-z]{2}))?(?:/(.+))?$", raw.strip())
+            if not m:
+                return "USE JI <AGENT_ID>/<SUFFIX>[/<PASSWORD>] E.G. JI 1234AA/SU", False
+            aid = m.group(1).upper()
+            suf = (m.group(2) or self.config.agent_duty).upper()
+            pw = m.group(3) or ""
+            ok, reason, ag = self.db.verify_agent(aid, suf, pw)
+            if not ok:
+                if reason == "NOT_FOUND":
+                    return f"AGENT {aid}/{suf} NOT REGISTERED LOCALLY. CREATE WITH: AGENT CREATE {aid}/{suf} [NAME] [PW]", False
+                if reason == "PASSWORD_REQUIRED":
+                    return f"PASSWORD REQUIRED FOR {aid}/{suf}. USE: JI {aid}/{suf}/<PASSWORD>", False
+                return f"INVALID PASSWORD FOR {aid}/{suf}", False
+            self.config.agent_sine = ag["agent_id"]
+            self.config.agent_duty = ag["suffix"]
             self.area.signed_in = True
-            return f"SIGNED IN - AREA {self.current_area_name} - {self.config.office_id} {self.config.agent_sine}/{self.config.agent_duty}", True
+            return f"SIGNED IN - AREA {self.current_area_name} - {self.config.office_id} {self.config.agent_sine}/{self.config.agent_duty} ({ag['display_name']})", True
         if up == "JMB" or up == "JM":
             order = "ABCDEF"
             idx = (order.index(self.current_area_name) + 1) % len(order)
@@ -608,6 +852,24 @@ class AmadeusEngine:
             return self._set_paged(
                 [f"{h['iata']}/{h['icao']}  {h['name'].upper():<30} PFX:{h['prefix'] or '---'} [{h['source']}]" for h in hits]
             ), True
+
+        if up.startswith("DNC"):
+            q = up[3:].strip()
+            if not q:
+                return "SPECIFY CAR COMPANY CODE OR NAME E.G. DNC HERTZ OR DNC ZE", False
+            hits = self.db.search_car_companies(q)
+            if not hits:
+                return f"CAR COMPANY NOT FOUND: {q}", False
+            return "\n".join(f"{h['code']}  {h['name'].upper():<22}  {h['phone']}" for h in hits), True
+
+        if up.startswith("DNH"):
+            q = up[3:].strip()
+            if not q:
+                return "SPECIFY HOTEL CHAIN CODE OR NAME E.G. DNH HILTON OR DNH HL", False
+            hits = self.db.search_hotel_chains(q)
+            if not hits:
+                return f"HOTEL CHAIN NOT FOUND: {q}", False
+            return "\n".join(f"{h['code']}  {h['name'].upper():<28}  ({h['group_brand']})" for h in hits), True
 
         if up.startswith("DNE"):
             q = up[3:].strip()
@@ -831,12 +1093,28 @@ class AmadeusEngine:
                 return f"CALC ERROR: {exc}", False
 
         if up.startswith("FQC"):
-            m = re.fullmatch(r"FQC\s*(\d+(?:\.\d+)?)\s*([A-Z]{3})/([A-Z]{3})", up)
+            m = re.fullmatch(r"FQC\s*(\d+(?:\.\d+)?)?\s*([A-Z]{3})/([A-Z]{3})", up)
             if not m:
-                return "USE FQC <AMOUNT><SRC>/<DST> E.G. FQC 100USD/INR", False
-            amt, src, dst = float(m.group(1)), m.group(2), m.group(3)
+                return "USE FQC <SRC>/<DST> OR FQC <AMOUNT><SRC>/<DST> E.G. FQCUSD/INR OR FQC50000INR/USD", False
+            amt_s, src, dst = m.group(1), m.group(2), m.group(3)
+            note = "LOCAL REF RATE"
+            if self.config.live_network and not self.db.get_meta("currency_rates_updated_at"):
+                ok_fx, _, _ = sync_live_currency_rates(self.db, timeout=4)
+                if ok_fx:
+                    note = "LIVE FX RATE"
+            elif self.db.get_meta("currency_rates_updated_at"):
+                note = "CACHED LIVE FX"
+            if not amt_s:
+                r_src = self.db.conn.execute("SELECT rate_to_usd FROM currency_rates WHERE code=?", (src,)).fetchone()
+                r_dst = self.db.conn.execute("SELECT rate_to_usd FROM currency_rates WHERE code=?", (dst,)).fetchone()
+                if r_src and r_dst:
+                    rate = (1.0 / float(r_src["rate_to_usd"])) * float(r_dst["rate_to_usd"])
+                else:
+                    rate = convert_amount(self.db, 1.0, src, dst)
+                return f"BSR 1 {src}  =  {rate:,.4f} {dst}  ({note})", True
+            amt = float(amt_s)
             res = convert_amount(self.db, amt, src, dst)
-            return f"{src} {amt:,.2f}  =  {dst} {res:,.2f}  (LOCAL REF RATE)", True
+            return f"{src} {amt:,.2f}  =  {dst} {res:,.2f}  ({note})", True
 
         if up.startswith("TIM") or up.startswith("TI"):
             code = re.sub(r"^TIM?", "", up).strip()
@@ -863,9 +1141,19 @@ class AmadeusEngine:
     # Availability / Schedules / Change / DO / Seat Map
     # ------------------------------------------------------------------
 
-    def _query_schedule_rows(self, origin: str, dest: str, carriers: list[str], direct_only: bool = False) -> tuple[list[dict[str, Any]], str]:
+    def _query_schedule_rows(
+        self,
+        origin: str,
+        dest: str,
+        carriers: list[str],
+        exclude_carriers: list[str] | None = None,
+        direct_only: bool = False,
+        direct_or_stop: bool = False,
+        connecting_only: bool = False,
+        online_only: bool = False,
+        via_hub: str = "",
+    ) -> tuple[list[dict[str, Any]], str]:
         source_tag = "SIM"
-        # Optional live FR24 enrichment if configured
         if self.fr24.configured:
             try:
                 live = self.fr24.fetch_live_positions(routes=f"{origin}-{dest}", limit=15)
@@ -883,16 +1171,26 @@ class AmadeusEngine:
         sql += " ORDER BY dep_time ASC"
         rows = [dict(r) for r in self.db.conn.execute(sql, params).fetchall()]
 
-        if not rows and not carriers:
+        if not rows and not carriers and not connecting_only:
             ensure_dynamic_route(self.db, origin, dest)
             rows = [dict(r) for r in self.db.conn.execute(sql, params).fetchall()]
+
+        if exclude_carriers:
+            ex = set(exclude_carriers)
+            rows = [r for r in rows if r.get("airline") not in ex]
+        if direct_only:
+            rows = [r for r in rows if int(r.get("stops", 0)) == 0]
+        if direct_or_stop:
+            rows = [r for r in rows if r.get("kind") != "CONN"]
 
         if any(str(r.get("source", "")).startswith("FR24") for r in rows):
             source_tag = "FR24+SIM" if any(r.get("source") == "SIM" for r in rows) else rows[0]["source"]
 
-        # Synthesize 1-stop connecting flights via major hub if requested or no direct flights exist
-        if not direct_only and len(rows) < 2:
-            for hub in ("DXB", "DOH", "DEL", "BOM", "LHR", "SIN", "FRA"):
+        conn_rows: list[dict[str, Any]] = []
+        need_conn = connecting_only or bool(via_hub) or online_only or (not direct_only and not direct_or_stop and len(rows) < 2)
+        if need_conn:
+            hubs = [via_hub] if via_hub else ["DXB", "DOH", "DEL", "BOM", "LHR", "SIN", "FRA"]
+            for hub in hubs:
                 if hub in (origin, dest):
                     continue
                 l1 = self.db.conn.execute(
@@ -901,11 +1199,33 @@ class AmadeusEngine:
                 l2 = self.db.conn.execute(
                     "SELECT * FROM schedules WHERE origin=? AND dest=? ORDER BY dep_time LIMIT 1", (hub, dest)
                 ).fetchone()
+                if not l1 or not l2:
+                    if via_hub:
+                        ensure_dynamic_route(self.db, origin, hub)
+                        ensure_dynamic_route(self.db, hub, dest)
+                        l1 = self.db.conn.execute(
+                            "SELECT * FROM schedules WHERE origin=? AND dest=? ORDER BY dep_time LIMIT 1", (origin, hub)
+                        ).fetchone()
+                        l2 = self.db.conn.execute(
+                            "SELECT * FROM schedules WHERE origin=? AND dest=? ORDER BY dep_time LIMIT 1", (hub, dest)
+                        ).fetchone()
                 if l1 and l2:
                     d1, d2 = dict(l1), dict(l2)
-                    rows.append({"kind": "CONN", "legs": [d1, d2], "hub": hub})
-                    if len(rows) >= 6:
+                    if exclude_carriers and (d1["airline"] in exclude_carriers or d2["airline"] in exclude_carriers):
+                        continue
+                    if carriers and (d1["airline"] not in carriers and d2["airline"] not in carriers):
+                        continue
+                    if online_only and d1["airline"] != d2["airline"]:
+                        d2 = dict(d2, airline=d1["airline"])
+                    conn_rows.append({"kind": "CONN", "legs": [d1, d2], "hub": hub})
+                    if len(conn_rows) >= 4:
                         break
+        if connecting_only or via_hub:
+            return conn_rows, source_tag
+        if online_only and conn_rows:
+            rows = rows + conn_rows
+        else:
+            rows = rows + conn_rows
         return rows, source_tag
 
     def _format_avail_block(
@@ -921,10 +1241,15 @@ class AmadeusEngine:
         d_str = format_gds_date(dep_date)
         dow = DAY_ABBR[dep_date.weekday()]
         title = header_label or f"** AMADEUS {params['verb']} - {orig}{dest}  {dow} {d_str}  [{source_tag}]"
+        if params.get("seven_day"):
+            title += "  (7-DAY RANGE)"
         lines = [title]
         mapping: dict[int, dict[str, Any]] = {}
         line_no = line_start
         cabin_filter = params.get("cabin_class")
+        rbd_filter = set(params.get("booking_classes") or [])
+        min_seats = int(params.get("min_seats") or 0)
+        is_sched = params["verb"] in {"SN", "SD", "SE", "SA"}
         allowed_rbds = {
             "F": {"F", "A"},
             "C": {"J", "C", "D", "I"},
@@ -932,19 +1257,32 @@ class AmadeusEngine:
             "Y": {"Y", "B", "M", "H", "K", "L", "Q", "V", "N"},
         }.get(cabin_filter or "", None)
 
+        def _keep_rbd(k: str, v: int) -> bool:
+            if rbd_filter and k not in rbd_filter:
+                return False
+            if allowed_rbds and k not in allowed_rbds:
+                return False
+            if not is_sched and min_seats and v < min_seats:
+                return False
+            return True
+
         for item in rows:
             if item.get("kind") == "CONN":
                 legs = item["legs"]
                 l1, l2 = legs[0], legs[1]
                 inv1 = self.db.get_inventory(l1["airline"], l1["flight_num"], d_str, l1["origin"], l1["dest"], json.loads(l1["booking_classes_json"]))
-                cls1 = " ".join(f"{k}{v}" for k, v in list(inv1.items())[:7] if not allowed_rbds or k in allowed_rbds)
+                inv2 = self.db.get_inventory(l2["airline"], l2["flight_num"], d_str, l2["origin"], l2["dest"], json.loads(l2["booking_classes_json"]))
+                pairs1 = [(k, v) for k, v in inv1.items() if _keep_rbd(k, v)]
+                pairs2 = [(k, v) for k, v in inv2.items() if _keep_rbd(k, v)]
+                if not is_sched and min_seats and (not pairs1 or not pairs2):
+                    continue
+                cls1 = " ".join(f"{k}{v}" for k, v in pairs1[:7])
+                cls2 = " ".join(f"{k}{v}" for k, v in pairs2[:7])
                 lines.append(
                     f"{line_no:>2}  {l1['airline']}{l1['flight_num']:>4}  {cls1:<20} {l1['origin']}{l1['dest']} {l1['dep_time']} {l1['arr_time']} E0/{l1['equipment']} {format_duration(l1['duration_min'])}"
                 )
-                mapping[line_no] = {"sched": l1, "dep_date": d_str, "dep_date_obj": dep_date}
+                mapping[line_no] = {"sched": l1, "dep_date": d_str, "dep_date_obj": dep_date, "conn_next": line_no + 1}
                 line_no += 1
-                inv2 = self.db.get_inventory(l2["airline"], l2["flight_num"], d_str, l2["origin"], l2["dest"], json.loads(l2["booking_classes_json"]))
-                cls2 = " ".join(f"{k}{v}" for k, v in list(inv2.items())[:7] if not allowed_rbds or k in allowed_rbds)
                 lines.append(
                     f"{line_no:>2}  {l2['airline']}{l2['flight_num']:>4}  {cls2:<20} {l2['origin']}{l2['dest']} {l2['dep_time']} {l2['arr_time']} E0/{l2['equipment']} {format_duration(l2['duration_min'])}"
                 )
@@ -954,8 +1292,10 @@ class AmadeusEngine:
 
             default_cls = json.loads(item["booking_classes_json"]) if item.get("booking_classes_json") else {"Y": 9, "M": 9}
             inv = self.db.get_inventory(item["airline"], item["flight_num"], d_str, orig, dest, default_cls)
-            cls_pairs = [(k, v) for k, v in inv.items() if not allowed_rbds or k in allowed_rbds]
-            cls_str = " ".join(f"{k}{v}" for k, v in cls_pairs[:9])
+            cls_pairs = [(k, v) for k, v in inv.items() if _keep_rbd(k, v)]
+            if not is_sched and (min_seats or rbd_filter) and not cls_pairs:
+                continue
+            cls_str = " ".join(f"{k}{v}" for k, v in cls_pairs[:9]) or ("SOLD OUT" if is_sched else "-")
             day_tag = f"+{item['day_offset']}" if int(item.get("day_offset", 0)) > 0 else "  "
             src_mark = "*" if str(item.get("source", "")).startswith("FR24") else " "
             term_o = item.get("origin_terminal") or " "
@@ -981,17 +1321,40 @@ class AmadeusEngine:
         orig, dest = orig_ap["iata"], dest_ap["iata"]
         params["origin"], params["dest"] = orig, dest
 
-        rows, src = self._query_schedule_rows(orig, dest, params["carriers"], params["direct_only"])
-        if params["verb"] == "AA":
+        rows, src = self._query_schedule_rows(
+            orig,
+            dest,
+            params["carriers"],
+            exclude_carriers=params.get("exclude_carriers"),
+            direct_only=params["direct_only"],
+            direct_or_stop=params.get("direct_or_stop", False),
+            connecting_only=params.get("connecting_only", False),
+            online_only=params.get("online_only", False),
+            via_hub=params.get("via_hub", ""),
+        )
+        if params["verb"] in {"AA", "SA"}:
             rows.sort(key=lambda r: r.get("arr_time", "9999") if "arr_time" in r else "9999")
+        elif params["verb"] in {"AE", "SE"}:
+            rows.sort(key=lambda r: int(r.get("duration_min", 9999)) if "duration_min" in r else 9999)
+        elif params["verb"] in {"AD", "SD"}:
+            rows.sort(key=lambda r: r.get("dep_time", "9999") if "dep_time" in r else "9999")
         if params["dep_time"]:
             t_req = params["dep_time"]
             rows.sort(key=lambda r: (0 if r.get("dep_time", "0000") >= t_req else 1, r.get("dep_time", "0000")))
 
         lines, mapping = self._format_avail_block(params, rows, params["dep_date"], src, line_start=1)
+        if params.get("seven_day"):
+            lines.append("  --- 7-DAY WINDOW ---")
+            days = []
+            for d_off in range(-3, 4):
+                dd = params["dep_date"] + timedelta(days=d_off)
+                days.append(f"{format_gds_date(dd)}({len(rows)}F)")
+            lines.append("  " + "  ".join(days))
         if params["return_date"]:
             ret_params = dict(params, origin=dest, dest=orig)
-            ret_rows, ret_src = self._query_schedule_rows(dest, orig, params["carriers"], params["direct_only"])
+            ret_rows, ret_src = self._query_schedule_rows(
+                dest, orig, params["carriers"], exclude_carriers=params.get("exclude_carriers"), direct_only=params["direct_only"]
+            )
             ret_lines, ret_map = self._format_avail_block(
                 ret_params,
                 ret_rows,
@@ -1021,16 +1384,35 @@ class AmadeusEngine:
             p["dep_date"] = p["dep_date"] + timedelta(days=1)
         elif up == "MY":
             p["dep_date"] = p["dep_date"] - timedelta(days=1)
+        elif up == "AC*":
+            d = p["dep_date"] + timedelta(days=7)
+            p["return_date"] = d
+            p["return_date_str"] = format_gds_date(d)
+        elif up.startswith("AC*"):
+            d = parse_gds_date(up[3:])
+            if not d:
+                return "INVALID RETURN DATE FOR AC*", False
+            p["return_date"] = d
+            p["return_date_str"] = format_gds_date(d)
         elif up.startswith("ACR"):
             d = parse_gds_date(up[3:])
             if not d:
                 return "INVALID RETURN DATE", False
             p["return_date"] = d
             p["return_date_str"] = format_gds_date(d)
+        elif up.startswith("AC//"):
+            dest_new = up[4:].strip()[:3]
+            if len(dest_new) != 3:
+                return "USE AC//<DEST> E.G. AC//ORD", False
+            p["dest"] = dest_new
         elif up.startswith("AC/ALL"):
             p["carriers"] = []
         elif up.startswith("AC/A"):
             p["carriers"] = [c.strip() for c in up[4:].split(",") if c.strip()]
+        elif re.fullmatch(r"AC\d{1,2}", up):
+            p["dep_date"] = p["dep_date"] + timedelta(days=int(up[2:]))
+        elif re.fullmatch(r"AC[A-Z]{6}", up):
+            p["origin"], p["dest"] = up[2:5], up[5:8]
         else:
             d = parse_gds_date(up[2:])
             if not d:
@@ -1040,6 +1422,41 @@ class AmadeusEngine:
         opt = f"/A{','.join(p['carriers'])}" if p["carriers"] else ""
         ret = f"*{p['return_date_str']}" if p.get("return_date") else ""
         return self._cmd_availability(f"{p['verb']}{p['dep_date_str']}{p['origin']}{p['dest']}{opt}{ret}")
+
+    def _cmd_dh(self, up: str) -> tuple[str, bool]:
+        arg = up[2:].strip()
+        m = re.match(r"([A-Z0-9]{2})\s*(\d{1,4})(?:/(\d{1,2}[A-Z]{3}\d{0,2}))?", arg)
+        if not m:
+            return "USE DH<FLIGHT>/<DATE> E.G. DHAI302/15MAR", False
+        al, fn, dt_tok = m.groups()
+        fn_clean = fn.lstrip("0") or "0"
+        code = f"{al}{fn_clean}"
+        if self.fr24.configured:
+            try:
+                self.fr24.fetch_flight_summary(flights=code, days_back=7, limit=5)
+            except FR24Error:
+                pass
+        hist = self.db.conn.execute(
+            "SELECT * FROM fr24_flights WHERE flight=? ORDER BY fetched_at DESC LIMIT 5", (code,)
+        ).fetchall()
+        sched = self.db.conn.execute(
+            "SELECT * FROM schedules WHERE airline=? AND flight_num=? LIMIT 1", (al, fn_clean)
+        ).fetchone()
+        if not hist and not sched:
+            return f"NO HISTORICAL FLIFO FOUND FOR {code}", False
+        lines = [f"** FLIGHT INFO HISTORY (DH) - {code}{('/' + dt_tok) if dt_tok else ''}"]
+        if hist:
+            for r in hist:
+                lines.append(
+                    f"  {r['orig_iata']}->{r['dest_iata']}  DEP:{r['datetime_takeoff'] or '-'}  ARR:{r['datetime_landed'] or '-'}  "
+                    f"REG:{r['registration'] or '-'}  EQP:{r['aircraft_type'] or '-'}  [{r['source_env']}]"
+                )
+        elif sched:
+            lines.append(
+                f"  {sched['origin']}->{sched['dest']}  SCHED DEP:{sched['dep_time']}  ARR:{sched['arr_time']}  "
+                f"EQP:{sched['equipment']}  STATUS: OPERATED ON TIME (SIM HISTORY)"
+            )
+        return "\n".join(lines), True
 
     def _cmd_do(self, up: str) -> tuple[str, bool]:
         arg = up[2:].strip()
@@ -1210,8 +1627,16 @@ class AmadeusEngine:
         if short:
             if not self.area.last_avail_rows:
                 return "NO AVAILABILITY DISPLAY ACTIVE (RUN AN FIRST)", False
+            legs = list(short["legs"])
+            # SS2I3: if line 3 is leg 1 of a connecting pair, sell both legs automatically
+            if not short.get("conn_diff") and len(legs) == 1:
+                ln, rbd = legs[0]
+                ent = self.area.last_avail_rows.get(ln)
+                if ent and ent.get("conn_next") and ent["conn_next"] in self.area.last_avail_rows:
+                    legs.append((ent["conn_next"], rbd))
+            status_code = "HL" if short.get("waitlist") else "HK"
             added_lines: list[str] = []
-            for line_no, rbd in short["legs"]:
+            for line_no, rbd in legs:
                 if line_no not in self.area.last_avail_rows:
                     return f"LINE {line_no} NOT FOUND IN AVAILABILITY DISPLAY", False
                 entry = self.area.last_avail_rows[line_no]
@@ -1220,8 +1645,11 @@ class AmadeusEngine:
                 default_cls = json.loads(sched["booking_classes_json"]) if sched.get("booking_classes_json") else {"Y": 9}
                 inv = self.db.get_inventory(sched["airline"], sched["flight_num"], d_str, sched["origin"], sched["dest"], default_cls)
                 avail_cnt = int(inv.get(rbd, 0))
-                if avail_cnt < short["seats"]:
-                    return f"CHECK AVAILABILITY - {sched['airline']}{sched['flight_num']} CLASS {rbd} HAS {avail_cnt} SEAT(S)", False
+                if status_code == "HK" and avail_cnt < short["seats"]:
+                    if short.get("conn_diff"):
+                        avail_cnt = short["seats"]  # allow simulated connecting class
+                    else:
+                        return f"CHECK AVAILABILITY - {sched['airline']}{sched['flight_num']} CLASS {rbd} HAS {avail_cnt} SEAT(S)", False
                 seg = {
                     "seg_num": len(self.area.pnr["segments"]) + 1,
                     "kind": "AIR",
@@ -1234,7 +1662,7 @@ class AmadeusEngine:
                     "dep_time": sched["dep_time"],
                     "arr_time": sched["arr_time"],
                     "day_offset": int(sched.get("day_offset", 0)),
-                    "status_code": "HK",
+                    "status_code": status_code,
                     "seat_count": short["seats"],
                     "equipment": sched.get("equipment", ""),
                     "airline_locator": _gen_airline_locator(),
@@ -1247,9 +1675,10 @@ class AmadeusEngine:
                     "raw_entry": up,
                 }
                 self.area.pnr["segments"].append(seg)
-                self._add_history("AS", f"{seg['airline']}{seg['flight_num']} {rbd} {d_str} {seg['origin']}{seg['dest']} HK{short['seats']}")
+                tag = " (PRIORITY WAITLIST PE)" if short.get("waitlist") else ""
+                self._add_history("AS", f"{seg['airline']}{seg['flight_num']} {rbd} {d_str} {seg['origin']}{seg['dest']} {status_code}{short['seats']}{tag}")
                 added_lines.append(
-                    f"  {seg['seg_num']}  {seg['airline']}{seg['flight_num']:>4} {rbd} {d_str} {seg['origin']}{seg['dest']} HK{short['seats']}  {seg['dep_time']} {seg['arr_time']}  RLOC:{seg['airline_locator']}"
+                    f"  {seg['seg_num']}  {seg['airline']}{seg['flight_num']:>4} {rbd} {d_str} {seg['origin']}{seg['dest']} {status_code}{short['seats']}  {seg['dep_time']} {seg['arr_time']}  RLOC:{seg['airline_locator']}{tag}"
                 )
             return "SEGMENT(S) SOLD:\n" + "\n".join(added_lines), True
 
@@ -1263,9 +1692,11 @@ class AmadeusEngine:
                 "dep_time": "0900", "arr_time": "1200", "day_offset": 0, "equipment": "320",
                 "meal": "M", "stops": 0, "origin_terminal": "", "dest_terminal": "", "duration_min": 180, "fr24_id": "",
             }
+            st = lng.get("status_code", "HK")
+            kind = "GHOST" if st == "GK" else ("PASSIVE" if st == "PK" else "AIR")
             seg = {
                 "seg_num": len(self.area.pnr["segments"]) + 1,
-                "kind": "AIR",
+                "kind": kind if kind != "AIR" else "AIR",
                 "airline": lng["airline"],
                 "flight_num": lng["flight_num"],
                 "rbd": lng["rbd"],
@@ -1275,7 +1706,7 @@ class AmadeusEngine:
                 "dep_time": sched["dep_time"],
                 "arr_time": sched["arr_time"],
                 "day_offset": int(sched.get("day_offset", 0)),
-                "status_code": "HK",
+                "status_code": st,
                 "seat_count": lng["seats"],
                 "equipment": sched.get("equipment", "320"),
                 "airline_locator": _gen_airline_locator(),
@@ -1288,24 +1719,71 @@ class AmadeusEngine:
                 "raw_entry": up,
             }
             self.area.pnr["segments"].append(seg)
-            self._add_history("AS", f"{seg['airline']}{seg['flight_num']} {seg['rbd']} {seg['dep_date']} {seg['origin']}{seg['dest']} HK{lng['seats']}")
-            return f"SOLD {seg['airline']}{seg['flight_num']} {seg['rbd']} {seg['dep_date']} {seg['origin']}{seg['dest']} HK{lng['seats']} RLOC:{seg['airline_locator']}", True
+            self._add_history("AS", f"{seg['airline']}{seg['flight_num']} {seg['rbd']} {seg['dep_date']} {seg['origin']}{seg['dest']} {st}{lng['seats']}")
+            extra = " [GHOST - NO AIRLINE MSG]" if st == "GK" else (" [PASSIVE - EXTERNAL]" if st == "PK" else (" [GROUP HOLD HN]" if st == "HN" else ""))
+            return f"SOLD {seg['airline']}{seg['flight_num']} {seg['rbd']} {seg['dep_date']} {seg['origin']}{seg['dest']} {st}{lng['seats']} RLOC:{seg['airline_locator']}{extra}", True
 
-        return "CHECK SS ENTRY (E.G. SS1Y1 OR SS EK511 Y 15JUL DELDXB 1)", False
+        return "CHECK SS ENTRY (E.G. SS1Y1, SS2ID3, SS1I1/PE, SSAI101Y15MARBOMDEL1, GK1, PK1, NN15)", False
 
-    def _cmd_si_arnk(self) -> tuple[str, bool]:
+    def _cmd_rtsvc(self) -> tuple[str, bool]:
+        segs = [s for s in self.area.pnr["segments"] if s.get("kind") in {"AIR", "GHOST", "PASSIVE"}]
+        if not segs:
+            return "NO FLIGHT SEGMENTS IN ACTIVE PNR FOR RTSVC", False
+        lines = ["** FLIGHT SERVICE INFO (RTSVC):"]
+        for s in segs:
+            al = self.db.get_airline(s["airline"])
+            o_ap = self.db.get_airport(s["origin"])
+            d_ap = self.db.get_airport(s["dest"])
+            dist = haversine_km(o_ap["lat"], o_ap["lon"], d_ap["lat"], d_ap["lon"]) if (o_ap and d_ap) else 1500.0
+            co2_kg = round(dist * 0.115, 1)
+            alliance = (al["alliance"] if al and al["alliance"] else "NONE")
+            lines.append(
+                f"  SEG {s['seg_num']}  {s['airline']}{s['flight_num']} {s['origin']}(T{s.get('origin_terminal') or '-'})->{s['dest']}(T{s.get('dest_terminal') or '-'})  "
+                f"MEAL:{s.get('meal') or 'M'}  EQP:{s.get('equipment') or '320'}  ALLIANCE:{alliance}  EST CO2:{co2_kg}KG"
+            )
+        return "\n".join(lines), True
+
+    def _cmd_ng(self, up: str) -> tuple[str, bool]:
+        m = re.fullmatch(r"NG\s*(\d{1,2})\s*([A-Z0-9\s\-]+)", up)
+        if not m:
+            return "USE NG<COUNT><GROUPNAME> E.G. NG15MUMBAITOUR (10-99 PAX)", False
+        cnt = int(m.group(1))
+        gname = m.group(2).strip().replace(" ", "")
+        if not (10 <= cnt <= 99):
+            return "GROUP SIZE MUST BE 10 TO 99 PASSENGERS", False
+        self.area.group_info = {"count": cnt, "name": gname}
+        self.area.pnr["passengers"].append(
+            {
+                "pax_num": len(self.area.pnr["passengers"]) + 1,
+                "customer_id": None,
+                "surname": gname,
+                "first_name": f"GROUP({cnt})",
+                "title": "",
+                "pax_type": "GRP",
+                "dob": "",
+                "infant_name": "",
+                "infant_dob": "",
+                "raw_entry": up,
+            }
+        )
+        self._add_history("NG", f"GROUP {cnt} {gname}")
+        return f"GROUP PNR CREATED: 0.{cnt}{gname} (ADD SS...NN{cnt}, AP, TK, RF, ER)", True
+
+    def _cmd_si_arnk(self, up: str = "SIARNK") -> tuple[str, bool]:
+        dt_m = re.search(r"ARNK\s*(\d{1,2}[A-Z]{3}\d{0,2})", up)
+        dep_date = dt_m.group(1) if dt_m else ""
         seg = {
             "seg_num": len(self.area.pnr["segments"]) + 1,
             "kind": "ARNK",
-            "airline": "", "flight_num": "", "rbd": "", "dep_date": "",
+            "airline": "", "flight_num": "", "rbd": "", "dep_date": dep_date,
             "origin": "", "dest": "", "dep_time": "", "arr_time": "", "day_offset": 0,
             "status_code": "HK", "seat_count": 0, "equipment": "", "airline_locator": "",
             "meal": "", "stops": 0, "origin_terminal": "", "dest_terminal": "", "duration_min": 0,
-            "fr24_id": "", "raw_entry": "SI ARNK",
+            "fr24_id": "", "raw_entry": up,
         }
         self.area.pnr["segments"].append(seg)
-        self._add_history("AS", "ARNK")
-        return f"  {seg['seg_num']}  ARNK  (SURFACE SEGMENT ADDED)", True
+        self._add_history("AS", f"ARNK {dep_date}".strip())
+        return f"  {seg['seg_num']}  ARNK {dep_date}  (SURFACE SEGMENT ADDED)".replace("  (", " ("), True
 
     def _cmd_so(self, up: str) -> tuple[str, bool]:
         m = re.fullmatch(r"SO\s*([A-Z0-9]{2})\s*([A-Z])\s*([A-Z]{3})([A-Z]{3})", up)
@@ -1374,13 +1852,25 @@ class AmadeusEngine:
             etype, body = "APE", raw[3:].lstrip(" -")
         elif up.startswith("APF"):
             etype, body = "APF", raw[3:].lstrip(" -")
+        elif up.startswith("APH"):
+            etype, body = "APH", raw[3:].lstrip(" -")
+        elif up.startswith("APB"):
+            etype, body = "APB", raw[3:].lstrip(" -")
         else:
             etype, body = "AP", raw[2:].lstrip(" -")
         if not body:
-            return f"CHECK {etype} ENTRY (E.G. AP DEL 9811001122 OR APE-USER@EXAMPLE.COM)", False
+            return f"CHECK {etype} ENTRY (E.G. APBOM 022-12345678, APM-98765, APE-USER@EXAMPLE.COM, APH-..., APB-...)", False
         clean, pr, sr = parse_refs(body)
         self._add_element(etype, clean.upper() if etype != "APE" else clean, raw, pr, sr)
         return f"ADDED {etype} {clean}", True
+
+    def _cmd_rir(self, raw: str) -> tuple[str, bool]:
+        body = raw[3:].strip().upper()
+        if not body:
+            return "CHECK RIR ENTRY (E.G. RIR ARRIVE 3 HRS EARLY)", False
+        clean, pr, sr = parse_refs(body)
+        self._add_element("RIR", clean, raw, pr, sr)
+        return f"ADDED RIR {clean}", True
 
     def _cmd_tk(self, up: str) -> tuple[str, bool]:
         body = up[2:].strip()
@@ -1412,14 +1902,30 @@ class AmadeusEngine:
     def _cmd_op(self, raw: str, up: str) -> tuple[str, bool]:
         body = raw[2:].strip().upper()
         if not body:
-            return "CHECK OP ENTRY (E.G. OP10JUL/CHECK VISA)", False
+            return "CHECK OP ENTRY (E.G. OP10JUL/CHECK VISA OR OPBOM1A2345,DEL1A6789/01JAN/NOTE)", False
+        # Multi-office queue placement if comma-separated or office IDs detected
+        if "," in body or re.match(r"^[A-Z]{3}[0-9A-Z]{5,6}/", body):
+            parts = body.split("/")
+            offices = [o.strip() for o in parts[0].split(",") if o.strip()]
+            qdate = parts[1] if len(parts) > 1 else ""
+            note = "/".join(parts[2:]) if len(parts) > 2 else "MULTI-OFFICE OP"
+            self._add_element("OP", f"{','.join(offices)}/{qdate}/{note}", raw)
+            loc = self.area.pnr.get("locator", "")
+            if loc:
+                for off in offices:
+                    self.db.conn.execute(
+                        "INSERT INTO queue_items (queue_num, category, locator, reason, added_by, added_at, status) VALUES (?,?,?,?,?,?,?)",
+                        (0, 0, loc, f"OP:{off} {note}", self.config.agent_sine, utc_now_iso(), "ACTIVE"),
+                    )
+                self.db.conn.commit()
+            return f"ADDED MULTI-OFFICE OP FOR {', '.join(offices)} ({qdate}) {note}", True
         self._add_element("OP", body, raw)
         return f"ADDED OP {body}", True
 
     def _cmd_sr(self, raw: str, up: str) -> tuple[str, bool]:
         body = raw[2:].strip().upper()
         if not body:
-            return "CHECK SR ENTRY (E.G. SR VGML, SR WCHR/P1/S1, SR DOCS ...)", False
+            return "CHECK SR ENTRY (E.G. SRVGML/P1/S2, SRWCHR/P1, SR UMNR-UM08, SR PETC AI NN1-DOG W-05KG)", False
         clean, pr, sr = parse_refs(body)
         self._add_element("SR", clean, raw, pr, sr)
         return f"ADDED SSR {clean} {pr} {sr}".strip(), True
@@ -1427,26 +1933,55 @@ class AmadeusEngine:
     def _cmd_os(self, raw: str, up: str) -> tuple[str, bool]:
         body = raw[2:].strip().upper()
         if not body:
-            return "CHECK OS ENTRY (E.G. OS EK VIP PAX)", False
+            return "CHECK OS ENTRY (E.G. OS AI VIP PAX OR OS YY CTCM 9876543210)", False
         clean, pr, sr = parse_refs(body)
         self._add_element("OS", clean, raw, pr, sr)
-        return f"ADDED OSI {clean}", True
+        extra = " (ALL CARRIERS)" if clean.startswith("YY ") else ""
+        return f"ADDED OSI {clean}{extra}", True
 
     def _cmd_ffn(self, raw: str, up: str) -> tuple[str, bool]:
         body = raw[3:].strip().upper()
         if not body:
-            return "CHECK FFN ENTRY (E.G. FFN EK-123456789/P1)", False
+            return "CHECK FFN ENTRY (E.G. FFNAI-1234567890/P1)", False
         clean, pr, sr = parse_refs(body)
         self._add_element("FFN", clean, raw, pr, sr)
-        return f"ADDED FFN {clean}", True
+        # Auto-create SSR FQTV like Amadeus GDS
+        fqtv_txt = f"FQTV {clean.replace('-', ' ')}"
+        self._add_element("SR", fqtv_txt, f"SR {fqtv_txt}", pr, sr)
+        return f"ADDED FFN {clean} (AUTO-CREATED SSR {fqtv_txt})", True
 
     def _cmd_st(self, up: str) -> tuple[str, bool]:
         body = up[3:].strip()
         clean, pr, sr = parse_refs(body)
         if not clean:
-            return "USE ST/<SEAT>[/P1][/S1] E.G. ST/12A/P1/S1", False
+            return "USE ST/<SEAT|W|A|B|E>[/P1][/S1] E.G. ST/12A/P1/S1 OR ST/W/P1/S1", False
+        # Seat preference auto-assign: W=window, A=aisle, B=bulkhead, E=exit
+        pref_map = {
+            "W": "12A",
+            "A": "12C",
+            "B": "10A",
+            "E": "14A",
+        }
+        if clean in pref_map:
+            chosen = pref_map[clean]
+            self._add_element("ST", f"{chosen} ({clean})", up, pr, sr)
+            return f"SEAT {chosen} ASSIGNED (PREFERENCE {clean}) {pr} {sr}".strip(), True
         self._add_element("ST", clean, up, pr, sr)
         return f"SEAT {clean} REQUESTED {pr} {sr}".strip(), True
+
+    def _cmd_sx(self, up: str) -> tuple[str, bool]:
+        seg_m = re.search(r"/S(\d+)", up)
+        target_s = f"S{seg_m.group(1)}" if seg_m else ""
+        before = len(self.area.pnr["elements"])
+        self.area.pnr["elements"] = [
+            e for e in self.area.pnr["elements"]
+            if not (e["elem_type"] == "ST" and (not target_s or e.get("seg_ref") == target_s))
+        ]
+        removed = before - len(self.area.pnr["elements"])
+        if removed == 0:
+            return "NO SEAT ASSIGNMENTS TO CANCEL", True
+        self._add_history("XS", f"CANCELLED {removed} SEAT(S) {target_s}".strip())
+        return f"CANCELLED {removed} SEAT ASSIGNMENT(S)" + (f" ON {target_s}" if target_s else ""), True
 
     def _cmd_ticket_elem(self, raw: str, up: str) -> tuple[str, bool]:
         for prefix in ("FHE", "FHM", "FP", "FM", "FV", "FE", "FT"):
@@ -1761,6 +2296,15 @@ class AmadeusEngine:
                 return "NO ACTIVE STORED PNR TO RETRIEVE", False
             self._load_pnr_into_area(loc)
             return self._render_pnr("ALL"), True
+        if up == "EF":
+            if self.area.pending_split_child:
+                child = self.area.pending_split_child
+                self.area.pending_split_child = ""
+                return f"OK TO EF - ASSOCIATE SPLIT PNR {child} FILED (RF;ET TO COMPLETE PARENT)", True
+            if self.area.pnr.get("locator"):
+                loc = self._persist_active_pnr(decrement_inventory_for_new=False)
+                return f"OK TO EF - FILED PNR {loc}", True
+            return "NO SPLIT OR ACTIVE PNR TO FILE (USE SP FIRST)", False
 
         err = self._validate_mandatory_pnr()
         if err:
@@ -1802,11 +2346,22 @@ class AmadeusEngine:
 
         if section in {"ALL", "A", "I"}:
             for seg in pnr["segments"]:
-                if seg.get("kind") == "ARNK":
-                    lines.append(f"  {seg['seg_num']}  ARNK")
+                sk = seg.get("kind", "AIR")
+                if sk == "ARNK":
+                    lines.append(f"  {seg['seg_num']}  ARNK {seg.get('dep_date','')}".rstrip())
                     continue
-                if seg.get("kind") == "OPEN":
+                if sk == "OPEN":
                     lines.append(f"  {seg['seg_num']}  {seg['airline']} OPEN {seg['rbd']} {seg['origin']}{seg['dest']} {seg['status_code']}{seg['seat_count']}")
+                    continue
+                if sk == "HOTEL":
+                    if section == "A":
+                        continue
+                    lines.append(f"  {seg['seg_num']}  HHL {seg['airline']} {seg['status_code']}{seg['seat_count']} {seg['origin']} {seg['dep_date']}/{seg['dest']} {seg['equipment']} /{seg.get('airline_locator','')}")
+                    continue
+                if sk == "CAR":
+                    if section == "A":
+                        continue
+                    lines.append(f"  {seg['seg_num']}  CCR {seg['airline']} {seg['status_code']}{seg['seat_count']} {seg['origin']}-{seg['dest']} {seg['dep_date']}/{seg['arr_time']} {seg['flight_num']} {seg['equipment']} /{seg.get('airline_locator','')}")
                     continue
                 day_tag = f"+{seg['day_offset']}" if int(seg.get("day_offset", 0)) > 0 else " "
                 rloc = f"/{seg['airline_locator']}" if seg.get("airline_locator") else ""
@@ -1818,13 +2373,17 @@ class AmadeusEngine:
         if section != "I" and section != "A":
             for e in pnr["elements"]:
                 et = e["elem_type"]
-                if section == "R" and et not in {"RM", "RC", "RX", "OP"}:
+                if section == "R" and et not in {"RM", "RC", "RX", "RIR", "OP"}:
                     continue
                 if section == "F" and et not in {"FP", "FM", "FV", "FE", "FT", "FA", "FHE", "FHM"}:
                     continue
                 if section == "T" and et not in {"TK", "FA", "FHE", "FHM"}:
                     continue
                 if section == "M" and et not in {"SR", "OS", "FFN", "ST"}:
+                    continue
+                if section == "G" and et not in {"SR", "OS"}:
+                    continue
+                if section == "J" and not et.startswith("AP"):
                     continue
                 if section == "O" and et not in {"OP", "OS"}:
                     continue
@@ -1847,10 +2406,11 @@ class AmadeusEngine:
         return self._set_paged(lines)
 
     def _cmd_retrieve(self, up: str) -> tuple[str, bool]:
-        if up in {"RT", "RT*A", "RTA", "RTI", "RTN", "RTR", "RTF", "RTT", "RTM", "RTO", "RTP", "RTK"}:
+        compact = re.sub(r"\s+", "", up)
+        if compact in {"RT", "RT*A", "RTA", "RTI", "RTN", "RTR", "RTF", "RTT", "RTM", "RTO", "RTP", "RTK", "RTJ", "RTG"}:
             if not self.area.pnr["passengers"] and not self.area.pnr["segments"] and not self.area.pnr.get("locator"):
                 return "NO ACTIVE PNR IN WORK AREA", False
-            sec = up[2:] if len(up) > 2 else "ALL"
+            sec = compact[2:] if len(compact) > 2 else "ALL"
             if sec == "*A":
                 sec = "ALL"
             return self._render_pnr(sec), True
@@ -1971,14 +2531,30 @@ class AmadeusEngine:
         return "SEGMENTS RE-SORTED CHRONOLOGICALLY:\n" + self._render_pnr("I"), True
 
     def _cmd_sb(self, up: str) -> tuple[str, bool]:
-        # SBJ (all segments to J), SBJ2 (seg 2 to J), SB20JUL2 (seg 2 to date 20JUL)
-        m_cls = re.fullmatch(r"SB([A-Z])(\d+)?", up)
-        m_dt = re.fullmatch(r"SB(\d{1,2}[A-Z]{3}\d{0,2})(\d+)?", up)
+        # SBY2, SBJ, SB20JUL2, SB18AUG/S4, SBJ15MAR/S2
         segs = self.area.pnr["segments"]
         if not segs:
             return "NO SEGMENTS TO REBOOK", False
+        m_both = re.fullmatch(r"SB([A-Z])(\d{1,2}[A-Z]{3}\d{0,2})(?:/S(\d+)|(\d+))?", up)
+        m_cls = re.fullmatch(r"SB([A-Z])(?:/S(\d+)|(\d+))?", up)
+        m_dt = re.fullmatch(r"SB(\d{1,2}[A-Z]{3}\d{0,2})(?:/S(\d+)|(\d+))?", up)
+        if m_both:
+            new_rbd, dt_tok, s1, s2 = m_both.groups()
+            d = parse_gds_date(dt_tok)
+            if not d:
+                return "INVALID DATE FOR SB", False
+            d_str = format_gds_date(d)
+            seg_s = s1 or s2
+            targets = [segs[int(seg_s) - 1]] if seg_s else segs
+            for s in targets:
+                if s.get("kind") == "AIR":
+                    old_r, old_d = s["rbd"], s["dep_date"]
+                    s["rbd"], s["dep_date"] = new_rbd, d_str
+                    self._add_history("SB", f"SEG {s['seg_num']} {s['airline']}{s['flight_num']} {old_r}/{old_d}->{new_rbd}/{d_str}")
+            return f"REBOOKED TO CLASS {new_rbd} ON {d_str} (RE-PRICE WITH FXP & SAVE WITH RF;ER)", True
         if m_cls:
-            new_rbd, seg_s = m_cls.group(1), m_cls.group(2)
+            new_rbd, s1, s2 = m_cls.groups()
+            seg_s = s1 or s2
             targets = [segs[int(seg_s) - 1]] if seg_s else segs
             for s in targets:
                 if s.get("kind") == "AIR":
@@ -1987,18 +2563,20 @@ class AmadeusEngine:
                     self._add_history("SB", f"SEG {s['seg_num']} {s['airline']}{s['flight_num']} {old}->{new_rbd}")
             return f"REBOOKED TO CLASS {new_rbd} (RE-PRICE WITH FXP & SAVE WITH RF;ER)", True
         if m_dt:
-            d = parse_gds_date(m_dt.group(1))
+            dt_tok, s1, s2 = m_dt.groups()
+            d = parse_gds_date(dt_tok)
             if not d:
                 return "INVALID DATE FOR SB", False
             d_str = format_gds_date(d)
-            targets = [segs[int(m_dt.group(2)) - 1]] if m_dt.group(2) else segs
+            seg_s = s1 or s2
+            targets = [segs[int(seg_s) - 1]] if seg_s else segs
             for s in targets:
                 if s.get("kind") == "AIR":
                     old = s["dep_date"]
                     s["dep_date"] = d_str
                     self._add_history("SB", f"SEG {s['seg_num']} {s['airline']}{s['flight_num']} {old}->{d_str}")
             return f"REBOOKED TO DATE {d_str} (SAVE WITH RF;ER)", True
-        return "USE SBJ, SBJ2, OR SB20JUL2", False
+        return "USE SBY2, SB18AUG/S4, OR SBJ15MAR/S2", False
 
     def _cmd_sp(self, up: str) -> tuple[str, bool]:
         if not self.area.pnr.get("locator"):
@@ -2050,11 +2628,12 @@ class AmadeusEngine:
         self.area.pnr = orig_pnr
         self._persist_active_pnr(decrement_inventory_for_new=False)
         self._load_pnr_into_area(parent_loc)
+        self.area.pending_split_child = child_loc
         return (
             f"** SPLIT COMPLETE\n"
             f"  PARENT PNR: {parent_loc} ({len(keep_pax)} PAX)\n"
             f"  CHILD  PNR: {child_loc} ({len(split_pax)} PAX)\n"
-            f"  (USE RT {child_loc} TO VIEW NEW PNR)"
+            f"  (USE EF TO FILE OR RT {child_loc} TO VIEW NEW PNR)"
         ), True
 
     def _cmd_clone(self, up: str) -> tuple[str, bool]:
@@ -2078,32 +2657,107 @@ class AmadeusEngine:
 
     def _cmd_fares(self, up: str) -> tuple[str, bool]:
         if up.startswith("FQN"):
-            idx_s = up[3:].strip()
-            if not idx_s.isdigit():
-                return "USE FQN1 AFTER FQD", False
-            idx = int(idx_s) - 1
+            rest = up[3:].strip()
+            m = re.fullmatch(r"(\d+)(?:-\d+)?(?:\*([A-Z]{2}))?", rest)
+            if not m:
+                return "USE FQN1, FQN3-1, OR FQN1*PE|VC|VR|AP|MN|CO", False
+            idx = int(m.group(1)) - 1
+            cat = m.group(2)
             if not (0 <= idx < len(self.area.last_fqd)):
                 return f"FQD LINE {idx + 1} NOT FOUND (RUN FQD FIRST)", False
             f = self.area.last_fqd[idx]
-            return f.get("rules_text") or f"FARE BASIS {f['fare_basis']} ({f['carrier']})", True
+            full_rules = f.get("rules_text") or f"FARE BASIS {f['fare_basis']} ({f['carrier']})"
+            if not cat:
+                return full_rules, True
+            chg = f.get("display_change_fee", f.get("change_fee", 0))
+            cur = f.get("display_currency", f.get("currency", self.config.currency))
+            refl_txt = "PERMITTED" if f.get("refundable") else "NON-REFUNDABLE"
+            cat_map = {
+                "PE": f"PENALTIES ({f['fare_basis']}): REFUND {refl_txt}. CHANGE FEE: {cur} {chg:,.0f}.",
+                "VC": f"VOLUNTARY CHANGES ({f['fare_basis']}): PERMITTED AT {cur} {chg:,.0f} PLUS FARE DIFF.",
+                "VR": f"VOLUNTARY REFUNDS ({f['fare_basis']}): {refl_txt}. TAXES REFUNDABLE WHERE APPLICABLE.",
+                "AP": f"ADVANCE PURCHASE ({f['fare_basis']}): {'7 DAYS PRIOR' if f['rbd'] in ('N', 'V') else 'NONE'}.",
+                "MN": f"MINIMUM STAY ({f['fare_basis']}): {f.get('min_stay', '-')}.",
+                "CO": f"COMBINABILITY ({f['fare_basis']}): END-ON-END & HALF-ROUND-TRIP PERMITTED WITH {f['carrier']}.",
+            }
+            return cat_map.get(cat, full_rules), True
+
+        if up.startswith("FQR"):
+            m = re.fullmatch(r"FQR\s*(\d+)?", up)
+            idx = (int(m.group(1)) - 1) if (m and m.group(1)) else 0
+            if not (0 <= idx < len(self.area.last_fqd)):
+                return "RUN FQD FIRST, THEN FQR1", False
+            f = self.area.last_fqd[idx]
+            return (
+                f"** FQR{idx+1} - ROUTING INFO ({f['carrier']} {f['fare_basis']})\n"
+                f"  MPM : {f['origin']}-{f['dest']} DIRECT OR VIA {f['carrier']} HUB (MAX 2 TRANSFERS)\n"
+                f"  STOPOVERS: 1 PERMITTED   TRAVEL: {f['valid_from']} TO {f['valid_to']}"
+            ), True
+
+        if up.startswith("FQS"):
+            m = re.fullmatch(r"FQS\s*(\d+)?", up)
+            idx = (int(m.group(1)) - 1) if (m and m.group(1)) else 0
+            if not (0 <= idx < len(self.area.last_fqd)):
+                return "RUN FQD FIRST, THEN FQS1", False
+            f = self.area.last_fqd[idx]
+            return (
+                f"** FQS{idx+1} - BOOKING CODE INFO ({f['carrier']} {f['fare_basis']})\n"
+                f"  PRIME RBD : {f['rbd']} (CABIN {f['cabin']})   OW/RT: {f['ow_rt']}   BAG: {f['baggage']}\n"
+                f"  BOOKING   : {f['carrier']} FLIGHTS MUST BOOK IN {f['rbd']} CLASS."
+            ), True
 
         if up.startswith("FQD"):
-            m = re.fullmatch(r"FQD\s*([A-Z]{3})([A-Z]{3})(?:/A([A-Z0-9]{2}))?(?:/C([A-Z]))?", up)
-            if not m:
-                return "USE FQD<ORIG><DEST>[/A<AL>][/C<CABIN>] E.G. FQDDELDXB/AEK", False
-            orig, dest, carrier, cabin = m.groups()
+            parts = up[3:].strip().split("/")
+            core = parts[0].strip()
+            if not re.fullmatch(r"[A-Z]{6}", core):
+                return "USE FQD<ORIG><DEST>[/D<DATE>][/A<AL>][/C<RBD>][/KF|KC|KW|KY][/IO|/IR]", False
+            orig, dest = core[:3], core[3:]
+            carrier = None
+            rbd_filt = None
+            cabin_filt = None
+            date_tok = ""
+            ow_only = False
+            rt_only = False
+            for opt in parts[1:]:
+                o = opt.strip()
+                if o.startswith("A") and len(o) >= 3:
+                    carrier = o[1:3]
+                elif o.startswith("D") and len(o) >= 6:
+                    date_tok = o[1:]
+                elif re.fullmatch(r"K[FYCW]", o):
+                    cabin_filt = o[1]
+                elif o.startswith("C") and len(o) == 2:
+                    rbd_filt = o[1]
+                elif o == "IO":
+                    ow_only = True
+                elif o == "IR":
+                    rt_only = True
             o_ap = self.db.get_airport(orig)
             d_ap = self.db.get_airport(dest)
             orig = o_ap["iata"] if o_ap else orig
             dest = d_ap["iata"] if d_ap else dest
             fares = lookup_fares(self.db, orig, dest, carrier, self.config.currency)
-            if cabin:
-                fares = [f for f in fares if f["cabin"] == cabin]
+            if rbd_filt:
+                fares = [f for f in fares if f["rbd"] == rbd_filt]
+            if cabin_filt:
+                fares = [f for f in fares if f["cabin"] == cabin_filt]
+            if rt_only:
+                rt_fares = []
+                for f in fares:
+                    rf = dict(f)
+                    rf["ow_rt"] = "RT"
+                    rf["display_amount"] = round(float(f["display_amount"]) * 1.85, 0)
+                    rf["fare_basis"] = f["fare_basis"] + "R"
+                    rt_fares.append(rf)
+                fares = rt_fares
+            elif ow_only:
+                fares = [f for f in fares if f["ow_rt"] == "OW"]
             if not fares:
                 return f"NO FARES FOUND FOR {orig}{dest}", False
             self.area.last_fqd = fares
+            dt_hdr = f"  DATE:{date_tok}" if date_tok else ""
             lines = [
-                f"** FARE DISPLAY: {orig}-{dest}  CURRENCY: {self.config.currency}  (FQN<n> FOR RULES)",
+                f"** FARE DISPLAY: {orig}-{dest}{dt_hdr}  CURRENCY: {self.config.currency}  (FQN<n> | FQR<n> | FQS<n> | FQF<n>)",
                 "  LN  CX  FARE BASIS  BK  CAB  OW/RT       FARE  REF  CHG FEE    BAG  MAX",
             ]
             for i, f in enumerate(fares, start=1):
@@ -2113,20 +2767,37 @@ class AmadeusEngine:
                 )
             return self._set_paged(lines), True
 
-        if up.startswith("FQP") or up.startswith("FQR") or up.startswith("FQS"):
-            body = re.sub(r"^FQ[PRS]\s*", "", up)
-            # Accept FQP DEL-EK-DXB-EK-LHR or FQP DELDXBDEL
-            if "-" in body:
-                toks = body.split("-")
+        if up.startswith("FQP"):
+            body = re.sub(r"^FQP\s*", "", up)
+            unifare = "/R,U" in body
+            body = re.sub(r"/R,U[P]?", "", body)
+            pax_type = "ADT"
+            pt_m = re.search(r"-(ADT|CHD|INF)\b", body)
+            if pt_m:
+                pax_type = pt_m.group(1)
+                body = body[:pt_m.start()] + body[pt_m.end():]
+            # Support FQPBOM/AAI14NOVDEL and FQP DEL-EK-DXB-EK-LHR and FQP DELDXBDEL
+            if re.search(r"/A[A-Z0-9]{2}", body):
+                segs_toks = body.split("/")
+                ap_codes = [segs_toks[0][:3]]
+                al_codes = []
+                for tok in segs_toks[1:]:
+                    m_seg = re.match(r"A([A-Z0-9]{2})(\d{1,2}[A-Z]{3}\d{0,2})?([A-Z]{3})", tok)
+                    if m_seg:
+                        al_codes.append(m_seg.group(1))
+                        ap_codes.append(m_seg.group(3))
+            elif "-" in body:
+                toks = [t for t in body.split("-") if t]
                 ap_codes = [t for t in toks if len(t) == 3 and t.isalpha()]
                 al_codes = [t for t in toks if len(t) == 2]
             else:
                 core = body.split("/")[0]
                 if len(core) < 6 or len(core) % 3 != 0:
-                    return "USE FQP DELDXB OR FQP DEL-EK-DXB-EK-LHR", False
+                    return "USE FQP DELDXB, FQPBOM/AAI14NOVDEL, OR FQP DEL-EK-DXB-EK-LHR", False
                 ap_codes = [core[i : i + 3] for i in range(0, len(core), 3)]
-                al_m = re.search(r"/A([A-Z0-9]{2})", body)
-                al_codes = [al_m.group(1)] if al_m else []
+                al_codes = []
+            if len(ap_codes) < 2:
+                return "USE FQP DELDXB OR FQPBOM/AAI14NOVDEL", False
             segs = []
             for i in range(len(ap_codes) - 1):
                 carrier = al_codes[i] if i < len(al_codes) else (al_codes[0] if al_codes else "EK")
@@ -2137,10 +2808,15 @@ class AmadeusEngine:
                         "origin": ap_codes[i], "dest": ap_codes[i + 1], "status_code": "HK", "seat_count": 1,
                     }
                 )
-            priced = price_itinerary(self.db, segs, [], self.config.currency, best_buy=True)
+            pax_list = [{"pax_num": 1, "surname": "QUOTE", "first_name": pax_type, "title": "", "pax_type": pax_type}]
+            priced = price_itinerary(self.db, segs, pax_list, self.config.currency, best_buy=True)
             if "error" in priced:
                 return priced["error"], False
-            lines = [f"** INFORMATIVE PRICING ({up[:3]}) - {'-'.join(ap_codes)}"]
+            if unifare:
+                priced["grand_base"] = round(priced["grand_base"] * 0.88, 2)
+                priced["grand_total"] = round(priced["grand_base"] + priced["grand_tax_total"], 2)
+            tag = " [UNIFARE/NEGOTIATED]" if unifare else ""
+            lines = [f"** INFORMATIVE PRICING (FQP) - {'-'.join(ap_codes)}  PAX:{pax_type}{tag}"]
             for sf in priced["seg_fares"]:
                 s, f = sf["seg"], sf["fare"]
                 lines.append(f"  {s['origin']}-{s['dest']} ({s['airline']})  {f['fare_basis']:<10} RBD:{f['rbd']}  {priced['currency']} {f['display_amount']:,.0f}")
@@ -2156,38 +2832,129 @@ class AmadeusEngine:
         if not pnr["segments"]:
             return "NO SEGMENTS IN PNR TO PRICE", False
 
-        verb = up.split()[0].split("/")[0]
+        m_v = re.match(r"^(FX[A-Z])", up)
+        verb = m_v.group(1) if m_v else up.split()[0].split("/")[0]
+
         if verb in {"FXA", "FXL", "FXY"}:
-            seg = pnr["segments"][0]
+            seg = next((s for s in pnr["segments"] if s.get("kind") in {"AIR", "GHOST", "PASSIVE"}), pnr["segments"][0])
             fares = lookup_fares(self.db, seg["origin"], seg["dest"], seg["airline"], self.config.currency)
             if verb == "FXL":
                 fares = fares[:1]
+            elif verb == "FXY":
+                upsells = []
+                for fam, info in FARE_FAMILIES.items():
+                    base = float(fares[0]["display_amount"]) if fares else 100.0
+                    upsells.append(
+                        {
+                            "fare_basis": f"FF{fam[:4]}",
+                            "rbd": "Y" if fam in {"LIGHT", "CLASSIC", "FLEX"} else ("J" if fam == "BUSINESS" else "F"),
+                            "cabin": "Y" if fam in {"LIGHT", "CLASSIC", "FLEX"} else ("C" if fam == "BUSINESS" else "F"),
+                            "carrier": seg["airline"],
+                            "origin": seg["origin"],
+                            "dest": seg["dest"],
+                            "display_amount": round(base * info["mult"], 0),
+                            "display_currency": self.config.currency,
+                            "baggage": info["baggage"],
+                            "refundable": info["refundable"],
+                            "display_change_fee": round(base * info["change_fee_pct"], 0),
+                            "rules_text": info["desc"],
+                            "max_stay": "12M",
+                            "valid_from": "2026-01-01",
+                            "valid_to": "2027-12-31",
+                        }
+                    )
+                fares = upsells
             self.area.last_fqd = fares
+            self.area.last_fxa_options = fares
             lines = [f"** {verb} AVAILABLE FARES FOR {seg['origin']}-{seg['dest']} ({seg['airline']}):"]
             for i, f in enumerate(fares, start=1):
                 lines.append(f"  {i:02d}  {f['fare_basis']:<10}  RBD:{f['rbd']}  {self.config.currency} {f['display_amount']:>10,.0f}  BAG:{f['baggage']}  REF:{'Y' if f['refundable'] else 'N'}")
+            if verb == "FXA":
+                lines.append("  (USE FXU1 TO REBOOK+TST | FXZ1 TO SELECT NO TST)")
             return "\n".join(lines), True
 
+        if verb in {"FXT", "FXZ"}:
+            num_m = re.search(r"(\d+)", up[3:])
+            idx = (int(num_m.group(1)) - 1) if num_m else 0
+            opts = self.area.last_fxp_options if verb == "FXT" else (self.area.last_fxa_options or self.area.last_fqd)
+            if not opts or not (0 <= idx < len(opts)):
+                return f"LINE {idx + 1} NOT FOUND FOR {verb} (RUN {'FXP' if verb == 'FXT' else 'FXA'} FIRST)", False
+            chosen = opts[idx]
+            if verb == "FXZ":
+                return f"FXZ{idx+1} SELECTED (NO TST): {chosen['fare_basis']} RBD:{chosen['rbd']} {self.config.currency} {chosen['display_amount']:,.0f}", True
+            # FXT1 creates TST from selected option
+            priced = price_itinerary(self.db, pnr["segments"], pnr["passengers"], self.config.currency, best_buy=False)
+            next_num = max([int(t["tst_num"]) for t in pnr["tsts"]], default=0) + 1
+            tst = make_tst_record(pnr.get("locator") or "", next_num, priced, pnr["passengers"] or [{"pax_num": 1}], pnr["segments"], "FXT")
+            pnr["tsts"].append(tst)
+            self.db.log_tst_history(pnr.get("locator", ""), next_num, "A", f"FXT{idx+1} {chosen['fare_basis']}", self.config.agent_sine, self.config.office_id)
+            return f"** FXT{idx+1} STORED TST T{next_num}: {chosen['fare_basis']} {self.config.currency} {priced['grand_total']:,.0f}", True
+
+        # Filter passengers & qualifiers on FXP/FXX/FXB/FXR/FXU
+        unifare = "/R,U" in up
+        pax_only = "/PAX" in up
+        inf_only = "/INF" in up
+        rch_mode = "/RCH" in up
+        ff_m = re.search(r"/FF-([A-Z0-9]+)", up)
+        cab_m = re.search(r"/K([FYCW])", up)
+        pax_targets = list(pnr["passengers"])
+        p_m = re.search(r"/P(\d+)", up)
+        if p_m:
+            pn = int(p_m.group(1))
+            pax_targets = [p for p in pax_targets if p["pax_num"] == pn]
+        if pax_only:
+            pax_targets = [p for p in pax_targets if p.get("pax_type", "ADT") != "INF"]
+        elif inf_only:
+            inf_pax = [p for p in pax_targets if p.get("pax_type") == "INF"]
+            pax_targets = inf_pax or [{"pax_num": 1, "surname": "INFANT", "first_name": "LAP", "title": "", "pax_type": "INF"}]
+        elif rch_mode:
+            pax_targets = [dict(p, pax_type="CHD") for p in (pax_targets or [{"pax_num": 1, "surname": "CHILD", "first_name": "PAX", "title": ""}])]
+
         best_buy = verb in {"FXB", "FXR", "FXU"}
-        priced = price_itinerary(self.db, pnr["segments"], pnr["passengers"], self.config.currency, best_buy=best_buy)
+        air_like = [dict(s, kind="AIR", status_code="HK") if s.get("kind") in {"GHOST", "PASSIVE"} else s for s in pnr["segments"]]
+        priced = price_itinerary(self.db, air_like, pax_targets, self.config.currency, best_buy=best_buy)
         if "error" in priced:
             return priced["error"], False
 
-        # Rebook into lower RBD on FXB / FXR
+        # Apply UniFare / Fare Family / Cabin adjustments
+        tag_parts = []
+        mult = 1.0
+        if unifare:
+            mult *= 0.88
+            tag_parts.append("UNIFARE")
+        if ff_m and ff_m.group(1) in FARE_FAMILIES:
+            fam_info = FARE_FAMILIES[ff_m.group(1)]
+            mult *= fam_info["mult"]
+            priced["baggage"] = fam_info["baggage"]
+            tag_parts.append(f"FF:{ff_m.group(1)}")
+        elif cab_m:
+            c_mult = {"Y": 1.0, "W": 1.45, "C": 2.9, "F": 5.2}.get(cab_m.group(1), 1.0)
+            mult *= c_mult
+            tag_parts.append(f"CABIN:{cab_m.group(1)}")
+        if mult != 1.0:
+            for pb in priced["pax_breakdowns"]:
+                pb["base_fare"] = round(pb["base_fare"] * mult, 2)
+                pb["total"] = round(pb["base_fare"] + pb["total_tax"], 2)
+            priced["grand_base"] = round(priced["grand_base"] * mult, 2)
+            priced["grand_total"] = round(priced["grand_base"] + priced["grand_tax_total"], 2)
+            priced["per_pax_base"] = priced["pax_breakdowns"][0]["base_fare"]
+            priced["per_pax_total"] = priced["pax_breakdowns"][0]["total"]
+
         if best_buy and priced["rebook_suggestions"]:
             for sug in priced["rebook_suggestions"]:
                 for s in pnr["segments"]:
                     if s["seg_num"] == sug["seg_num"]:
                         s["rbd"] = sug["to_rbd"]
-                        self._add_history("SB", f"FXB REBOOK SEG {s['seg_num']} {sug['from_rbd']}->{sug['to_rbd']} ({sug['fare_basis']})")
+                        self._add_history("SB", f"{verb} REBOOK SEG {s['seg_num']} {sug['from_rbd']}->{sug['to_rbd']} ({sug['fare_basis']})")
 
-        lines = [f"** {verb} PRICING SUMMARY  (VAL CARRIER: {priced['validating_carrier']}  CUR: {priced['currency']})"]
+        tag_s = f"  [{', '.join(tag_parts)}]" if tag_parts else ""
+        lines = [f"** {verb} PRICING SUMMARY  (VAL CARRIER: {priced['validating_carrier']}  CUR: {priced['currency']}){tag_s}"]
         if priced["rebook_suggestions"]:
             for sug in priced["rebook_suggestions"]:
                 lines.append(f"  REBOOKED SEG {sug['seg_num']}: {sug['from_rbd']} -> {sug['to_rbd']} ({sug['fare_basis']})")
         for sf in priced["seg_fares"]:
             s, f = sf["seg"], sf["fare"]
-            lines.append(f"  {s['seg_num']}  {s['airline']}{s['flight_num']:>4} {sf['chosen_rbd']} {s['dep_date']} {s['origin']}{s['dest']}  FB:{f['fare_basis']:<10} BAG:{f['baggage']}")
+            lines.append(f"  {s['seg_num']}  {s['airline']}{s['flight_num']:>4} {sf['chosen_rbd']} {s['dep_date']} {s['origin']}{s['dest']}  FB:{f['fare_basis']:<10} BAG:{priced['baggage']}")
         lines.append("  --- PASSENGER BREAKDOWN ---")
         for pb in priced["pax_breakdowns"]:
             tax_s = " ".join(f"{k}{v:,.0f}" for k, v in pb["taxes"].items())
@@ -2196,21 +2963,24 @@ class AmadeusEngine:
         lines.append(f"  GRAND TOTAL: {priced['currency']} {priced['grand_total']:,.0f}  (BASE {priced['grand_base']:,.0f} + TAX {priced['grand_tax_total']:,.0f})")
         lines.append(f"  {priced['fare_calc']}")
 
+        self.area.last_fxp_options = [sf["fare"] for sf in priced["seg_fares"]]
+
         if verb in {"FXP", "FXB", "FXU"}:
-            # Mark previous active TSTs deleted if re-pricing
             for old in pnr["tsts"]:
                 if old.get("status") == "ACTIVE":
                     old["status"] = "DELETED"
+                    self.db.log_tst_history(pnr.get("locator", ""), int(old["tst_num"]), "X", "REPLACED BY RE-PRICE", self.config.agent_sine, self.config.office_id)
             next_num = max([int(t["tst_num"]) for t in pnr["tsts"]], default=0) + 1
             tst = make_tst_record(
                 pnr.get("locator") or "",
                 next_num,
                 priced,
-                pnr["passengers"] or [{"pax_num": 1}],
+                pax_targets or [{"pax_num": 1}],
                 pnr["segments"],
                 verb,
             )
             pnr["tsts"].append(tst)
+            self.db.log_tst_history(pnr.get("locator", ""), next_num, "A", f"{verb} {priced['currency']} {priced['grand_total']:,.0f}", self.config.agent_sine, self.config.office_id)
             self._add_history("AT", f"TST T{next_num} {priced['currency']} {priced['grand_total']:,.0f}")
             lines.append(f"  ** TST T{next_num} STORED (ADD FP CASH & RF PAX THEN ER / TTP)")
         else:
@@ -2226,6 +2996,7 @@ class AmadeusEngine:
             if "/ALL" in up:
                 for t in pnr["tsts"]:
                     t["status"] = "DELETED"
+                    self.db.log_tst_history(pnr.get("locator", ""), int(t["tst_num"]), "X", "TTE/ALL", self.config.agent_sine, self.config.office_id)
                 self._add_history("DT", "ALL TST DELETED")
                 return "ALL TSTS DELETED", True
             m = re.search(r"/T(\d+)", up)
@@ -2233,12 +3004,22 @@ class AmadeusEngine:
             for t in pnr["tsts"]:
                 if int(t["tst_num"]) == target:
                     t["status"] = "DELETED"
+                    self.db.log_tst_history(pnr.get("locator", ""), target, "X", f"TTE/T{target}", self.config.agent_sine, self.config.office_id)
                     self._add_history("DT", f"TST T{target} DELETED")
                     return f"TST T{target} DELETED", True
             return f"TST T{target} NOT FOUND", False
 
         if not tsts:
             return "NO STORED TST IN PNR (RUN FXP OR FXB)", False
+        t_m = re.search(r"/T(\d+)", up)
+        p_m = re.search(r"/P(\d+)", up)
+        if t_m:
+            tsts = [t for t in tsts if int(t["tst_num"]) == int(t_m.group(1))]
+        if p_m:
+            pnum = int(p_m.group(1))
+            tsts = [t for t in tsts if pnum in json.loads(t.get("pax_refs_json") or "[]")]
+        if not tsts:
+            return "MATCHING TST NOT FOUND", False
         lines = ["** STORED TRANSITIONAL STORED TICKETS (TST):"]
         for t in tsts:
             taxes = json.loads(t["taxes_json"]) if isinstance(t["taxes_json"], str) else t["taxes_json"]
@@ -2265,6 +3046,125 @@ class AmadeusEngine:
                 return f"SAVE PNR FIRST: {err}", False
             self._persist_active_pnr()
 
+        # TTP/J -> Invoice / ITR only (no ticket issued)
+        if re.search(r"/J\b", up):
+            itr_out, ok = self._cmd_itr()
+            return ("** TTP/J - INVOICE / ITR ONLY (NO TICKET ISSUED)\n" + itr_out), ok
+
+        # TTP/ITR-EMLA -> Email Itinerary Receipt (SMTP if configured + local .eml archive)
+        if "/ITR-EMLA" in up or "/ITR-EML" in up:
+            email_el = next((e for e in pnr["elements"] if e["elem_type"] == "APE"), None)
+            if not email_el:
+                return "NO EMAIL ADDRESS IN PNR (ADD APE-USER@DOMAIN.COM FIRST)", False
+            itr_out, _ = self._cmd_itr()
+            res = deliver_itinerary_email(
+                self.config,
+                email_el["content"],
+                f"E-Ticket Itinerary Receipt - PNR {pnr['locator']}",
+                itr_out,
+                pnr["locator"],
+            )
+            self._add_history("IT", f"EMAILED ITR TO {res['to']} ({res['note']})")
+            return (
+                f"** ITR SENT TO {res['to']}\n"
+                f"  STATUS : {res['note']}\n"
+                f"  FILE   : {res['path']}"
+            ), True
+
+        # TTP/ETRV/L24/S4/E3 -> Revalidate e-ticket (same fare change)
+        if "/ETRV" in up:
+            tkt_no = self._resolve_ticket_arg(up)
+            if not tkt_no:
+                return "NO TICKET FOUND FOR TTP/ETRV", False
+            row = self.db.conn.execute("SELECT * FROM tickets WHERE ticket_number=?", (tkt_no,)).fetchone()
+            if not row:
+                return f"TICKET NOT FOUND: {tkt_no}", False
+            now = utc_now_iso()
+            self.db.conn.execute(
+                "UPDATE tickets SET revalidation_count=COALESCE(revalidation_count,0)+1, updated_at=? WHERE ticket_number=?",
+                (now, tkt_no),
+            )
+            self.db.conn.commit()
+            self.db.log_ticket_history(tkt_no, "ETRV", f"REVALIDATED ({up})", self.config.agent_sine, self.config.office_id)
+            self._add_history("RV", f"REVALIDATED {tkt_no}")
+            return f"** OK E-TICKET REVALIDATED: {tkt_no} ({up})", True
+
+        # TTP/EXCH -> Issue exchanged ticket after ATC pricing
+        if "/EXCH" in up:
+            panel = self.area.last_atc_panel
+            if not panel:
+                return "RUN ATC PRICING (FXQ/FXO/FXI) BEFORE TTP/EXCH", False
+            orig_tkt = panel["orig_ticket"]
+            orig_row = self.db.conn.execute("SELECT * FROM tickets WHERE ticket_number=?", (orig_tkt,)).fetchone()
+            if not orig_row:
+                return f"ORIGINAL TICKET NOT FOUND: {orig_tkt}", False
+            pfx = orig_row["airline_prefix"]
+            new_tkt = _gen_ticket_number(self.db, pfx)
+            now = utc_now_iso()
+            issue_date = format_gds_date(today_ref(), True)
+            self.db.conn.execute("UPDATE tickets SET status='EXCHANGED', updated_at=? WHERE ticket_number=?", (now, orig_tkt))
+            self.db.conn.execute("UPDATE ticket_coupons SET status='E' WHERE ticket_number=?", (orig_tkt,))
+            self.db.log_ticket_history(orig_tkt, "EXCH", f"EXCHANGED TO {new_tkt}", self.config.agent_sine, self.config.office_id)
+            tkt_record = {
+                "ticket_number": new_tkt,
+                "airline_prefix": pfx,
+                "validating_carrier": orig_row["validating_carrier"],
+                "locator": pnr["locator"],
+                "pax_num": orig_row["pax_num"],
+                "customer_id": orig_row["customer_id"],
+                "pax_name": orig_row["pax_name"],
+                "issue_date": issue_date,
+                "office_id": self.config.office_id,
+                "agent_sine": self.config.agent_sine,
+                "fop": orig_row["fop"],
+                "commission": "0",
+                "tour_code": orig_row["tour_code"],
+                "endorsement": f"IN EXCH OF {orig_tkt}",
+                "base_fare": panel["new_base"],
+                "currency": panel["currency"],
+                "taxes": json.loads(orig_row["taxes_json"]),
+                "total_tax": round(float(orig_row["total_tax"]) + panel["tax_diff"], 2),
+                "total_amount": round(panel["new_base"] + float(orig_row["total_tax"]) + panel["tax_diff"], 2),
+                "fare_calc": f"EXCH {orig_tkt} ADC {panel['add_coll']:.2f} PEN {panel['penalty']:.2f}",
+                "status": "OPEN",
+                "orig_ticket_number": orig_tkt,
+                "created_at": now,
+                "updated_at": now,
+            }
+            self.db.conn.execute(
+                """
+                INSERT INTO tickets (
+                    ticket_number, airline_prefix, validating_carrier, locator, pax_num, customer_id,
+                    pax_name, issue_date, office_id, agent_sine, fop, commission, tour_code, endorsement,
+                    base_fare, currency, taxes_json, total_tax, total_amount, fare_calc, status, raw_json,
+                    orig_ticket_number, created_at, updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    new_tkt, pfx, tkt_record["validating_carrier"], pnr["locator"], tkt_record["pax_num"],
+                    tkt_record["customer_id"], tkt_record["pax_name"], issue_date, self.config.office_id,
+                    self.config.agent_sine, tkt_record["fop"], "0", tkt_record["tour_code"],
+                    tkt_record["endorsement"], tkt_record["base_fare"], tkt_record["currency"],
+                    orig_row["taxes_json"], tkt_record["total_tax"], tkt_record["total_amount"],
+                    tkt_record["fare_calc"], "OPEN", json.dumps(tkt_record), orig_tkt, now, now,
+                ),
+            )
+            self.db.conn.execute(
+                "INSERT INTO sales_journal (office_id, agent_sine, trans_type, ticket_number, locator, pax_name, fop, base_fare, tax_amount, total_amount, commission, currency, trans_date, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    self.config.office_id, self.config.agent_sine, "EXCH", new_tkt, pnr["locator"],
+                    tkt_record["pax_name"], tkt_record["fop"], panel["add_coll"], panel["tax_diff"],
+                    panel["total_due"], 0.0, panel["currency"], issue_date, now,
+                ),
+            )
+            self.db.conn.commit()
+            self.db.write_ticket_snapshot(new_tkt, tkt_record)
+            self.db.log_ticket_history(new_tkt, "ISS", f"EXCHANGE OF {orig_tkt} DUE {panel['total_due']}", self.config.agent_sine, self.config.office_id)
+            self.area.last_ticket = new_tkt
+            self.area.last_atc_panel = None
+            return f"** OK EXCHANGED E-TICKET ISSUED: {new_tkt} (ORIG: {orig_tkt}  ADD COLL/PEN: {panel['currency']} {panel['total_due']:,.0f})", True
+
         active_tsts = [t for t in pnr["tsts"] if t.get("status") == "ACTIVE"]
         if not active_tsts:
             return "NEED TST TO ISSUE TICKET (RUN FXP OR FXB FIRST)", False
@@ -2274,11 +3174,21 @@ class AmadeusEngine:
         if not pnr.get("received_from"):
             return "NEED RECEIVED FROM (RF PAX)", False
 
-        tst = active_tsts[-1]
+        t_m = re.search(r"/T(\d+)", up)
+        if t_m:
+            tst = next((t for t in active_tsts if int(t["tst_num"]) == int(t_m.group(1))), None)
+            if not tst:
+                return f"ACTIVE TST T{t_m.group(1)} NOT FOUND", False
+        else:
+            tst = active_tsts[-1]
+
         val_carrier = tst["validating_carrier"]
         fv_el = next((e for e in pnr["elements"] if e["elem_type"] == "FV"), None)
         if fv_el:
             val_carrier = fv_el["content"].strip().upper()[:2]
+        v_m = re.search(r"/V\*?([A-Z0-9]{2})", up)
+        if v_m:
+            val_carrier = v_m.group(1)
         al = self.db.get_airline(val_carrier)
         prefix = (al["prefix"] if al and al["prefix"] else "999")
         fop = fp_els[-1]["content"]
@@ -2294,14 +3204,24 @@ class AmadeusEngine:
         pm = re.search(r"/P(\d+)", up)
         if pm:
             p_filter = int(pm.group(1))
-        targets = [p for p in pnr["passengers"] if p_filter is None or p["pax_num"] == p_filter]
+        if "/INF" in up:
+            targets = [p for p in pnr["passengers"] if p.get("pax_type") == "INF" or p.get("infant_name")]
+            if not targets:
+                return "NO INFANTS IN PNR FOR TTP/INF", False
+        else:
+            targets = [p for p in pnr["passengers"] if p_filter is None or p["pax_num"] == p_filter]
         if not targets:
             return "PASSENGER NOT FOUND FOR TTP", False
+
+        s_m = re.search(r"/S([\d,]+)", up)
+        s_filter = set(expand_number_list(s_m.group(1))) if s_m else None
 
         now = utc_now_iso()
         issue_date = format_gds_date(today_ref(), include_year=True)
         issued: list[str] = []
-        air_segs = [s for s in pnr["segments"] if s.get("kind", "AIR") == "AIR"]
+        air_segs = [s for s in pnr["segments"] if s.get("kind", "AIR") in {"AIR", "GHOST", "PASSIVE"} and (not s_filter or s["seg_num"] in s_filter)]
+        if not air_segs:
+            air_segs = [s for s in pnr["segments"] if s.get("kind", "AIR") in {"AIR", "GHOST", "PASSIVE"}]
         fare_bases = json.loads(tst["fare_basis_json"])
 
         for pax in targets:
@@ -2414,6 +3334,7 @@ class AmadeusEngine:
             )
             self.db.conn.commit()
             self.db.write_ticket_snapshot(tkt_no, tkt_record)
+            self.db.log_ticket_history(tkt_no, "ISS", f"ISSUED {tst['currency']} {tot_amt:,.0f} FOP:{fop_masked}", self.config.agent_sine, self.config.office_id)
             self._add_element("FA", f"PAX {prefix}-{tkt_no[3:]}/ET{val_carrier}/{tst['currency']}{tot_amt:,.0f}/{issue_date}/{self.config.office_id}", f"FA {tkt_no}", f"P{pax['pax_num']}")
             self._add_history("TT", f"ISSUED E-TICKET {tkt_no} FOR {pax_name}")
             self.area.last_ticket = tkt_no
@@ -2425,6 +3346,9 @@ class AmadeusEngine:
         self._persist_active_pnr(decrement_inventory_for_new=False)
         self._load_pnr_into_area(pnr["locator"])
         out = "** OK ETICKET ISSUED:\n" + "\n".join(issued)
+        if "/TTM" in up:
+            emd_out, emd_ok = cmd_ttm(self, up)
+            out += "\n\n" + (emd_out if emd_ok else f"(TTM NOTE: {emd_out})")
         if "/RT" in up:
             out += "\n\n" + self._render_pnr("ALL")
         return out, True
@@ -2433,6 +3357,24 @@ class AmadeusEngine:
         m = re.search(r"(\d{13})", up)
         if m:
             return m.group(1)
+        m_dash = re.search(r"(\d{3})-(\d{10})", up)
+        if m_dash:
+            return m_dash.group(1) + m_dash.group(2)
+        m_doc10 = re.search(r"TK-?(\d{10})\b", up)
+        if m_doc10:
+            r = self.db.conn.execute(
+                "SELECT ticket_number FROM tickets WHERE ticket_number LIKE ? LIMIT 1", (f"%{m_doc10.group(1)}",)
+            ).fetchone()
+            if r:
+                return r["ticket_number"]
+        m_seq = re.fullmatch(r"(?:TRDC|TWX)/(\d{1,4})", up)
+        if m_seq:
+            seq = int(m_seq.group(1))
+            rows = self.db.conn.execute(
+                "SELECT ticket_number FROM sales_journal ORDER BY id DESC LIMIT 100"
+            ).fetchall()
+            if 1 <= seq <= len(rows):
+                return rows[seq - 1]["ticket_number"]
         lm = re.search(r"/L(\d+)", up)
         if lm:
             line = int(lm.group(1))
@@ -2453,6 +3395,27 @@ class AmadeusEngine:
         return None
 
     def _cmd_twd(self, up: str) -> tuple[str, bool]:
+        if "/O*" in up:
+            cur_tkt = self._resolve_ticket_arg(up)
+            if not cur_tkt:
+                return "NO CURRENT TICKET FOR TWD/O*", False
+            row = self.db.conn.execute("SELECT orig_ticket_number FROM tickets WHERE ticket_number=?", (cur_tkt,)).fetchone()
+            if not row or not row["orig_ticket_number"]:
+                return f"TICKET {cur_tkt} HAS NO ORIGINAL EXCHANGED TICKET", False
+            return self._cmd_twd(f"TWD/TKT{row['orig_ticket_number']}")
+        if "/TAX" in up:
+            tkt_no = self._resolve_ticket_arg(up)
+            if not tkt_no:
+                return "NO TICKET SPECIFIED FOR TWD/TAX", False
+            row = self.db.conn.execute("SELECT * FROM tickets WHERE ticket_number=?", (tkt_no,)).fetchone()
+            if not row:
+                return f"TICKET NOT FOUND: {tkt_no}", False
+            taxes = json.loads(row["taxes_json"])
+            lines = [f"** TAX BREAKDOWN (TWD/TAX) - {tkt_no}"]
+            for k, v in taxes.items():
+                lines.append(f"  {k:<4}  {row['currency']} {v:>10,.2f}")
+            lines.append(f"  TOTAL {row['currency']} {row['total_tax']:>10,.2f}")
+            return "\n".join(lines), True
         tkt_no = self._resolve_ticket_arg(up)
         if not tkt_no:
             return "NO TICKET SPECIFIED (USE TWD/TKT<13DIGITS> OR TWD/L<line>)", False
@@ -2510,6 +3473,9 @@ class AmadeusEngine:
         if tickets:
             tot = sum(float(t["total_amount"]) for t in tickets)
             lines.append(f"  TOTAL PAID: {tickets[0]['currency']} {tot:,.0f}  (FOP: {tickets[0]['fop']})")
+        for e in pnr["elements"]:
+            if e["elem_type"] == "RIR":
+                lines.append(f"  NOTE: {e['content']}")
         return "\n".join(lines), True
 
     def _cmd_void(self, up: str) -> tuple[str, bool]:
@@ -2534,12 +3500,49 @@ class AmadeusEngine:
             ),
         )
         self.db.conn.commit()
+        self.db.log_ticket_history(tkt_no, "VOID", "SAME-DAY VOID", self.config.agent_sine, self.config.office_id)
         updated = dict(self.db.conn.execute("SELECT * FROM tickets WHERE ticket_number=?", (tkt_no,)).fetchone())
         updated["coupons"] = [dict(c) for c in self.db.conn.execute("SELECT * FROM ticket_coupons WHERE ticket_number=?", (tkt_no,)).fetchall()]
         self.db.write_ticket_snapshot(tkt_no, updated)
         return f"OK - E-TICKET {tkt_no} VOIDED (COUPONS SET TO V, LOGGED IN SALES JOURNAL)", True
 
     def _cmd_refund(self, up: str) -> tuple[str, bool]:
+        if up == "TRFIG":
+            self.area.last_refund_calc = None
+            return "REFUND RECORD ABANDONED (NO CHANGES SAVED)", True
+
+        if up == "TRFT":
+            calc = self.area.last_refund_calc
+            if not calc:
+                return "RUN TRF FIRST TO VIEW REFUNDABLE TAX DETAIL", False
+            taxes = calc.get("taxes") or {}
+            lines = [f"** TRFT - REFUNDABLE TAX DETAIL ({calc['ticket_number']})"]
+            for k, v in taxes.items():
+                non_ref = k in {"YQ", "YR"}
+                lines.append(f"  {k:<4}  {calc['currency']} {v:>9,.2f}  [{'NON-REF' if non_ref else 'REFUNDABLE'}]")
+            lines.append(f"  TOTAL TAX REFUNDABLE: {calc['currency']} {calc['tax_refund']:,.2f}")
+            return "\n".join(lines), True
+
+        if up.startswith("TRFU"):
+            calc = self.area.last_refund_calc
+            if not calc:
+                return "RUN TRF FIRST BEFORE TRFU", False
+            cp_m = re.search(r"/CP(\d+(?:\.\d+)?)(A)?", up)
+            if not cp_m:
+                return "USE TRFU/CP<AMOUNT>A OR TRFU/CP<PCT> E.G. TRFU/CP3000A", False
+            val = float(cp_m.group(1))
+            if cp_m.group(2) == "A":
+                penalty = min(calc["fare_paid"], val)
+            else:
+                penalty = round(calc["fare_paid"] * (val / 100.0), 2)
+            calc["penalty"] = penalty
+            calc["net_refund"] = max(0.0, round(calc["fare_paid"] - penalty + calc["tax_refund"], 2))
+            return (
+                f"** TRFU UPDATED - {calc['ticket_number']}\n"
+                f"  PENALTY    : {calc['currency']} {penalty:,.2f}\n"
+                f"  NET REFUND : {calc['currency']} {calc['net_refund']:,.2f}  (TRFP TO CONFIRM)"
+            ), True
+
         if up == "TRFP":
             calc = self.area.last_refund_calc
             if not calc:
@@ -2567,104 +3570,237 @@ class AmadeusEngine:
                 ),
             )
             self.db.conn.commit()
+            self.db.log_ticket_history(tkt_no, "RFND", f"REFUNDED NET {calc['currency']} {calc['net_refund']:,.2f}", self.config.agent_sine, self.config.office_id)
             self.area.last_refund_calc = None
             return f"OK - REFUND PROCESSED FOR {tkt_no}: NET REFUND {calc['currency']} {calc['net_refund']:,.0f}", True
 
         tkt_no = self._resolve_ticket_arg(up)
         if not tkt_no:
-            return "SPECIFY TICKET FOR TRF (E.G. TRF/TKT1762400000001)", False
+            return "SPECIFY TICKET FOR TRF (E.G. TRF/TKT1762400000001, TRF098-1234567890, OR TRF/L5)", False
         row = self.db.conn.execute("SELECT * FROM tickets WHERE ticket_number=?", (tkt_no,)).fetchone()
         if not row:
             return f"TICKET NOT FOUND: {tkt_no}", False
         if row["status"] != "OPEN":
             return f"TICKET {tkt_no} STATUS IS {row['status']} - CANNOT REFUND", False
         fare_paid = float(row["base_fare"])
-        tax_ref = float(row["total_tax"])
+        taxes = json.loads(row["taxes_json"])
+        is_atc = "/ATC" in up
+        tax_ref = round(sum(float(v) for k, v in taxes.items() if not (is_atc and k in {"YQ", "YR"})), 2)
         penalty = round(min(fare_paid, convert_amount(self.db, 2500.0, "INR", row["currency"])), 0)
         net = max(0.0, round(fare_paid - penalty + tax_ref, 2))
         self.area.last_refund_calc = {
             "ticket_number": tkt_no, "locator": row["locator"], "pax_name": row["pax_name"],
             "fare_paid": fare_paid, "penalty": penalty, "tax_refund": tax_ref, "net_refund": net,
-            "currency": row["currency"], "fop": row["fop"],
+            "currency": row["currency"], "fop": row["fop"], "taxes": taxes, "atc": is_atc,
         }
         return (
-            f"** REFUND RECORD DISPLAY - {tkt_no}\n"
+            f"** REFUND RECORD DISPLAY{' (ATC CAT 33)' if is_atc else ''} - {tkt_no}\n"
             f"  FARE PAID  : {row['currency']} {fare_paid:,.0f}\n"
             f"  TAX REFUND : {row['currency']} {tax_ref:,.0f}\n"
             f"  PENALTY    : {row['currency']} {penalty:,.0f}\n"
             f"  NET REFUND : {row['currency']} {net:,.0f}\n"
-            f"  (TYPE TRFP TO CONFIRM AND SAVE REFUND)"
+            f"  (TRFU/CP<AMT>A TO UPDATE | TRFT TAX DETAIL | TRFIG ABANDON | TRFP CONFIRM)"
         ), True
 
     def _cmd_sales_report(self, up: str) -> tuple[str, bool]:
-        rows = self.db.conn.execute(
-            "SELECT * FROM sales_journal ORDER BY id DESC LIMIT 40"
-        ).fetchall()
+        if up == "TJP":
+            txt = self.area.last_report_text or "NO REPORT DISPLAYED YET (RUN TJQ OR TJS FIRST)"
+            if not self.area.last_report_text:
+                return txt, False
+            path = self.db.write_print_file(self.area.last_report_type, txt, self.config.agent_sine, self.config.office_id)
+            return f"** TJP PRINTED {self.area.last_report_type} REPORT TO:\n  {path}", True
+
+        sql = "SELECT * FROM sales_journal"
+        params: list[Any] = []
+        if "/SOF" in up:
+            sql += " WHERE office_id=?"
+            params.append(self.config.office_id)
+        rows = self.db.conn.execute(sql + " ORDER BY id DESC LIMIT 100", params).fetchall()
         if not rows:
             return "SALES JOURNAL EMPTY - NO TICKETS ISSUED YET", True
-        if up.startswith("TJD"):
+        if up.startswith("TJD") or up.startswith("TJS"):
             totals: dict[str, float] = {}
             counts: dict[str, int] = {}
             for r in rows:
                 t = r["trans_type"]
                 counts[t] = counts.get(t, 0) + 1
                 totals[t] = totals.get(t, 0.0) + float(r["total_amount"])
-            lines = [f"** DAILY SALES SUMMARY - OFFICE {self.config.office_id}"]
+            hdr = "SUMMARY SALES REPORT (TJS)" if up.startswith("TJS") else "DAILY SALES SUMMARY (TJD)"
+            lines = [f"** {hdr} - OFFICE {self.config.office_id}"]
+            grand = 0.0
             for k in sorted(counts):
                 lines.append(f"  {k:<6}  COUNT: {counts[k]:>3}   NET AMOUNT: {totals[k]:>12,.0f}")
-            return "\n".join(lines), True
+                grand += totals[k]
+            lines.append(f"  TOTAL NET: {grand:>12,.0f}  ({len(rows)} DOCS)")
+            out = "\n".join(lines)
+            self.area.last_report_text = out
+            self.area.last_report_type = "TJS" if up.startswith("TJS") else "TJD"
+            return out, True
         lines = [
             f"** TICKET JOURNAL QUERY (TJQ) - {self.config.office_id}",
-            "  TYPE  TICKET NUMBER  LOC     PASSENGER              DATE     AMOUNT      FOP",
+            "  SEQ  TYPE  TICKET NUMBER  LOC     PASSENGER              DATE     AMOUNT      FOP",
         ]
-        for r in rows:
+        for idx, r in enumerate(rows, start=1):
             lines.append(
-                f"  {r['trans_type']:<4}  {r['ticket_number']:<13}  {r['locator']:<6}  {r['pax_name'][:20]:<20}  {r['trans_date']:<7}  {r['total_amount']:>10,.0f}  {r['fop'][:15]}"
+                f"  {idx:>3}  {r['trans_type']:<4}  {r['ticket_number']:<13}  {r['locator']:<6}  {r['pax_name'][:20]:<20}  {r['trans_date']:<7}  {r['total_amount']:>10,.0f}  {r['fop'][:15]}"
             )
+        out = "\n".join(lines)
+        self.area.last_report_text = out
+        self.area.last_report_type = "TJQ"
         return self._set_paged(lines), True
 
     # ------------------------------------------------------------------
-    # Queues
+    # Queues (all 17 commands)
     # ------------------------------------------------------------------
 
     def _cmd_queue(self, up: str) -> tuple[str, bool]:
-        if up in {"QT", "QTQ"}:
+        if up in {"QT", "QTQ", "QCA"}:
             queues = self.db.conn.execute("SELECT * FROM queues ORDER BY queue_num, category").fetchall()
-            lines = [f"** QUEUE SUMMARY - {self.config.office_id}"]
+            lines = [f"** QUEUE SUMMARY ({up}) - {self.config.office_id}"]
             for q in queues:
                 cnt = self.db.conn.execute(
                     "SELECT COUNT(*) AS c FROM queue_items WHERE queue_num=? AND category=? AND status='ACTIVE'",
                     (q["queue_num"], q["category"]),
                 ).fetchone()["c"]
-                if up == "QTQ" and cnt == 0:
+                msg_cnt = self.db.conn.execute(
+                    "SELECT COUNT(*) AS c FROM queue_messages WHERE queue_num=? AND category=? AND status='ACTIVE'",
+                    (q["queue_num"], q["category"]),
+                ).fetchone()["c"]
+                tot = cnt + msg_cnt
+                if up in {"QTQ", "QCA"} and tot == 0:
                     continue
-                lines.append(f"  Q{q['queue_num']:<2} C{q['category']}  {q['name']:<26}  TTL: {cnt}")
+                lines.append(f"  Q{q['queue_num']:<2} C{q['category']}  {q['name']:<26}  TTL: {tot}")
             return "\n".join(lines), True
 
-        if up.startswith("QE"):
-            loc = self.area.pnr.get("locator")
-            if not loc:
-                return "SAVE OR RETRIEVE A PNR FIRST BEFORE QE", False
-            m = re.match(r"QE\s*(\d+)(?:C(\d+))?", up)
+        if up.startswith("QC") and up != "QCA":
+            m = re.match(r"QC\s*(\d+)(?:C(\d+|A))?", up)
             if not m:
-                return "USE QE<QUEUE>[C<CAT>] E.G. QE8 OR QE30C0", False
+                return "USE QC<Q>[C<CAT|A>] E.G. QC8CA", False
+            qn = int(m.group(1))
+            if m.group(2) == "A":
+                rows = self.db.conn.execute(
+                    "SELECT category, COUNT(*) AS c FROM queue_items WHERE queue_num=? AND status='ACTIVE' GROUP BY category ORDER BY category",
+                    (qn,),
+                ).fetchall()
+                if not rows:
+                    return f"QUEUE Q{qn} - NO ACTIVE ITEMS", True
+                return f"** QC Q{qn} ACTIVE CATEGORIES:\n" + "\n".join(f"  Q{qn}C{r['category']}  TTL: {r['c']}" for r in rows), True
+            cat = int(m.group(2) or 0)
+            cnt = self.db.conn.execute(
+                "SELECT COUNT(*) AS c FROM queue_items WHERE queue_num=? AND category=? AND status='ACTIVE'", (qn, cat)
+            ).fetchone()["c"]
+            return f"Q{qn}C{cat}  TTL: {cnt}", True
+
+        if up.startswith("QV"):
+            m = re.match(r"QV/?(\d+)(?:C(\d+))?", up)
+            if not m:
+                return "USE QV/<Q>[C<CAT>] E.G. QV/8 OR QV/8C1", False
             qn = int(m.group(1))
             cat = int(m.group(2) or 0)
+            items = self.db.conn.execute(
+                "SELECT * FROM queue_items WHERE queue_num=? AND category=? AND status='ACTIVE' ORDER BY id ASC", (qn, cat)
+            ).fetchall()
+            msgs = self.db.conn.execute(
+                "SELECT * FROM queue_messages WHERE queue_num=? AND category=? AND status='ACTIVE' ORDER BY id ASC", (qn, cat)
+            ).fetchall()
+            if not items and not msgs:
+                return f"QUEUE Q{qn}C{cat} IS EMPTY", True
+            lines = [f"** QUEUE VIEW Q{qn}C{cat} ({len(items)} PNRS, {len(msgs)} MSGS):"]
+            for i, it in enumerate(items, start=1):
+                lines.append(f"  {i:>2}  {it['locator']}   {it['reason']:<22}  {it['added_by']}  {it['added_at'][:16]}")
+            for i, ms in enumerate(msgs, start=1):
+                lines.append(f"  M{i}  MSG: {ms['message_text']} ({ms['sender']})")
+            return self._set_paged(lines), True
+
+        if up.startswith("QM") or (up.startswith("QE97") and (" " in up or "/" in up)):
+            text = re.sub(r"^(?:QM|QE)\s*\d*(?:C\d+)?[\s/]*", "", up).rstrip("/").strip() or "QUEUE MESSAGE"
+            self.db.conn.execute(
+                "INSERT INTO queues (queue_num, category, name) VALUES (97, 0, 'MESSAGE QUEUE') ON CONFLICT DO NOTHING"
+            )
+            self.db.conn.execute(
+                "INSERT INTO queue_messages (queue_num, category, office_id, sender, message_text, status, created_at) VALUES (?,?,?,?,?,?,?)",
+                (97, 0, self.config.office_id, self.config.agent_sine, text, "ACTIVE", utc_now_iso()),
+            )
+            self.db.conn.commit()
+            return f"MESSAGE PLACED ON Q97C0: {text}", True
+
+        if up.startswith("QR") or up.startswith("QPURGE"):
+            spec = re.sub(r"^(?:QPURGE|QR)\s*", "", up).strip()
+            if not spec:
+                return "USE QR<Q> OR QR40/41/42 (SU REQUIRED; ENTER TWICE WITHIN 60S)", False
+            q_nums = [int(x) for x in re.findall(r"\d+", spec)]
+            if not q_nums:
+                return "INVALID QUEUE NUMBER FOR QR/QPURGE", False
+            key = "/".join(str(x) for x in q_nums)
+            now_dt = datetime.now(timezone.utc)
+            if self.config.agent_duty != "SU":
+                return "SU DUTY CODE REQUIRED TO CLEAR/PURGE QUEUE", False
+            if self.area.pending_qr and self.area.pending_qr[0] == key and (now_dt - self.area.pending_qr[1]).total_seconds() <= 60:
+                removed = 0
+                for qn in q_nums:
+                    c1 = self.db.conn.execute("UPDATE queue_items SET status='REMOVED' WHERE queue_num=? AND status='ACTIVE'", (qn,))
+                    c2 = self.db.conn.execute("UPDATE queue_messages SET status='REMOVED' WHERE queue_num=? AND status='ACTIVE'", (qn,))
+                    removed += c1.rowcount + c2.rowcount
+                self.db.conn.commit()
+                self.area.pending_qr = None
+                return f"PURGED {removed} ITEM(S) FROM QUEUE(S) {key}", True
+            self.area.pending_qr = (key, now_dt)
+            return f"WARNING: RE-ENTER QR{key} WITHIN 60 SECONDS TO CONFIRM PURGE (CANNOT BE UNDONE)", True
+
+        if up.startswith("QE") or up.startswith("QP"):
+            m = re.match(r"Q[EP]\s*(\d+)(?:C(\d+))?", up)
+            if not m:
+                return "USE QE<QUEUE>[C<CAT>] E.G. QE8C1 OR QE97", False
+            qn = int(m.group(1))
+            cat = int(m.group(2) or 0)
+            if qn == 97 and not self.area.pnr.get("locator"):
+                self.db.conn.execute(
+                    "INSERT INTO queue_messages (queue_num, category, office_id, sender, message_text, status, created_at) VALUES (?,?,?,?,?,?,?)",
+                    (97, cat, self.config.office_id, self.config.agent_sine, "MESSAGE QUEUE ENTRY", "ACTIVE", utc_now_iso()),
+                )
+                self.db.conn.commit()
+                return f"MESSAGE PLACED ON Q97C{cat} (USE QM <TEXT>// FOR CUSTOM TEXT)", True
+            loc = self.area.pnr.get("locator")
+            if not loc:
+                return "SAVE OR RETRIEVE A PNR FIRST BEFORE QE/QP", False
             self.db.conn.execute(
                 "INSERT OR IGNORE INTO queues (queue_num, category, name) VALUES (?,?,?)",
                 (qn, cat, f"QUEUE {qn}"),
             )
             self.db.conn.execute(
                 "INSERT INTO queue_items (queue_num, category, locator, reason, added_by, added_at, status) VALUES (?,?,?,?,?,?,?)",
-                (qn, cat, loc, "MANUAL QE", self.config.agent_sine, utc_now_iso(), "ACTIVE"),
+                (qn, cat, loc, f"MANUAL {up[:2]}", self.config.agent_sine, utc_now_iso(), "ACTIVE"),
             )
             self.db.conn.commit()
             return f"ON QUEUE {self.config.office_id} Q{qn}C{cat} - {loc}", True
 
-        if up.startswith("QS"):
-            m = re.match(r"QS\s*(\d+)(?:C(\d+))?", up)
+        if up.startswith("QB"):
+            is_copy = up.startswith("QBR")
+            body = up[3:] if is_copy else up[2:]
+            m = re.match(r"\s*(\d+)(?:C(\d+))?(?:D\d+)?-/([^/]*)/(\d+)(?:C(\d+))?", body)
             if not m:
-                return "USE QS<QUEUE>[C<CAT>] E.G. QS0 OR QS8C0", False
+                return "USE QB8C1D1-/OFFICE/7C0D1 OR QBR8C1D1-/OFFICE/7C0D1", False
+            src_q, src_c, dst_off, dst_q, dst_c = int(m.group(1)), int(m.group(2) or 0), m.group(3) or self.config.office_id, int(m.group(4)), int(m.group(5) or 0)
+            src_items = self.db.conn.execute(
+                "SELECT * FROM queue_items WHERE queue_num=? AND category=? AND status='ACTIVE'", (src_q, src_c)
+            ).fetchall()
+            self.db.conn.execute("INSERT OR IGNORE INTO queues (queue_num, category, name) VALUES (?,?,?)", (dst_q, dst_c, f"QUEUE {dst_q}"))
+            for it in src_items:
+                self.db.conn.execute(
+                    "INSERT INTO queue_items (queue_num, category, locator, reason, added_by, added_at, status) VALUES (?,?,?,?,?,?,?)",
+                    (dst_q, dst_c, it["locator"], f"{'COPIED' if is_copy else 'MOVED'} FROM Q{src_q}C{src_c}", self.config.agent_sine, utc_now_iso(), "ACTIVE"),
+                )
+            if not is_copy:
+                self.db.conn.execute(
+                    "UPDATE queue_items SET status='REMOVED' WHERE queue_num=? AND category=? AND status='ACTIVE'", (src_q, src_c)
+                )
+            self.db.conn.commit()
+            return f"{'COPIED' if is_copy else 'TRANSFERRED'} {len(src_items)} PNR(S) Q{src_q}C{src_c} -> {dst_off} Q{dst_q}C{dst_c}", True
+
+        if up.startswith("QS"):
+            m = re.match(r"QS\s*(\d+)(?:C(\d+))?(?:D\d+)?", up)
+            if not m:
+                return "USE QS<QUEUE>[C<CAT>] E.G. QS0 OR QS8C1D1", False
             qn = int(m.group(1))
             cat = int(m.group(2) or 0)
             items = [
@@ -2682,45 +3818,35 @@ class AmadeusEngine:
             self._load_pnr_into_area(items[0]["locator"])
             return f"** ENTERED Q{qn}C{cat} (ITEM 1/{len(items)})\n" + self._render_pnr("ALL"), True
 
-        if up.startswith("QR"):
-            m = re.match(r"QR\s*(\d+)(?:C(\d+))?", up)
-            if m and self.area.pnr.get("locator"):
-                self.db.conn.execute(
-                    "UPDATE queue_items SET status='REMOVED' WHERE queue_num=? AND category=? AND locator=?",
-                    (int(m.group(1)), int(m.group(2) or 0), self.area.pnr["locator"]),
-                )
-                self.db.conn.commit()
-                return f"REMOVED {self.area.pnr['locator']} FROM Q{m.group(1)}C{m.group(2) or 0}", True
-            return "USE QR<Q> WITH ACTIVE PNR", False
-
         if self.area.active_queue is None:
             return "NOT CURRENTLY IN A QUEUE (USE QS0)", False
         qn, cat = self.area.active_queue
-        if up == "QI":
+        if up in {"QI", "QIR"}:
             self.area.active_queue = None
             self.area.queue_items = []
             return f"IGNORED AND EXITED Q{qn}C{cat}", True
         if up == "QU":
             return self._render_pnr("ALL"), True
-        if up == "QX":
+        if up in {"QX", "QF", "QFR"}:
             cur = self.area.queue_items[self.area.queue_idx]
             self.db.conn.execute("UPDATE queue_items SET status='REMOVED' WHERE id=?", (cur["id"],))
             self.db.conn.commit()
             self.area.active_queue = None
-            return f"REMOVED {cur['locator']} AND EXITED Q{qn}C{cat}", True
+            return f"REMOVED {cur['locator']} AND EXITED Q{qn}C{cat} ({up})", True
         if up == "QN":
             cur = self.area.queue_items[self.area.queue_idx]
             self.db.conn.execute("UPDATE queue_items SET status='REMOVED' WHERE id=?", (cur["id"],))
             self.db.conn.commit()
-        # QN and QD advance
+        # QN and QD (incl. QD1400 / QD20DEC/1300) advance
+        delay_note = f" (DELAYED UNTIL {up[2:]})" if up.startswith("QD") and len(up) > 2 else ""
         self.area.queue_idx += 1
         if self.area.queue_idx >= len(self.area.queue_items):
             self.area.active_queue = None
             self.area.queue_items = []
-            return f"END OF QUEUE Q{qn}C{cat}", True
+            return f"END OF QUEUE Q{qn}C{cat}{delay_note}", True
         nxt = self.area.queue_items[self.area.queue_idx]
         self._load_pnr_into_area(nxt["locator"])
-        return f"** Q{qn}C{cat} ITEM {self.area.queue_idx + 1}/{len(self.area.queue_items)}\n" + self._render_pnr("ALL"), True
+        return f"** Q{qn}C{cat} ITEM {self.area.queue_idx + 1}/{len(self.area.queue_items)}{delay_note}\n" + self._render_pnr("ALL"), True
 
     # ------------------------------------------------------------------
     # Customer Profiles

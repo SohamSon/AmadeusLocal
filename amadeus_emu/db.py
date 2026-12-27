@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import csv
+import hashlib
+import hmac
 import json
+import secrets
 import shutil
 import sqlite3
 from datetime import datetime, timezone
@@ -11,8 +14,17 @@ from pathlib import Path
 from typing import Any
 
 from .config import Config
+from .extra_data import (
+    ANCILLARY_CATALOG,
+    CAR_COMPANIES,
+    CAR_LOCATIONS,
+    EMD_READY_CARRIERS,
+    HOTEL_CHAINS,
+    HOTELS,
+    INTERLINE_AGREEMENTS,
+)
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 
 SCHEMA_SQL = """
 PRAGMA journal_mode=WAL;
@@ -482,6 +494,236 @@ CREATE INDEX IF NOT EXISTS idx_pnr_pax_surname ON pnr_passengers(surname);
 CREATE INDEX IF NOT EXISTS idx_customers_name ON customers(surname, first_name);
 CREATE INDEX IF NOT EXISTS idx_tickets_locator ON tickets(locator);
 CREATE INDEX IF NOT EXISTS idx_queue_items_q ON queue_items(queue_num, category, status);
+
+CREATE TABLE IF NOT EXISTS agents (
+    agent_id TEXT NOT NULL,
+    suffix TEXT NOT NULL DEFAULT 'SU',
+    display_name TEXT DEFAULT '',
+    office_id TEXT DEFAULT '',
+    password_hash TEXT DEFAULT '',
+    password_salt TEXT DEFAULT '',
+    created_at TEXT,
+    last_login_at TEXT,
+    PRIMARY KEY(agent_id, suffix)
+);
+
+CREATE TABLE IF NOT EXISTS tst_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    locator TEXT,
+    tst_num INTEGER,
+    action TEXT NOT NULL,
+    details TEXT,
+    agent_sine TEXT,
+    office_id TEXT,
+    timestamp TEXT
+);
+
+CREATE TABLE IF NOT EXISTS ticket_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_number TEXT NOT NULL,
+    action TEXT NOT NULL,
+    details TEXT,
+    agent_sine TEXT,
+    office_id TEXT,
+    timestamp TEXT
+);
+
+CREATE TABLE IF NOT EXISTS queue_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    queue_num INTEGER NOT NULL,
+    category INTEGER NOT NULL DEFAULT 0,
+    office_id TEXT,
+    sender TEXT,
+    message_text TEXT NOT NULL,
+    status TEXT DEFAULT 'ACTIVE',
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS ancillary_catalog (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    carrier TEXT NOT NULL,
+    ssr_code TEXT NOT NULL,
+    rfisc TEXT NOT NULL,
+    name TEXT NOT NULL,
+    price_usd REAL NOT NULL,
+    emd_type TEXT DEFAULT 'EMD-A',
+    description TEXT,
+    UNIQUE(carrier, ssr_code)
+);
+
+CREATE TABLE IF NOT EXISTS tsms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    locator TEXT,
+    tsm_num INTEGER NOT NULL,
+    carrier TEXT,
+    ssr_code TEXT,
+    rfisc TEXT,
+    description TEXT,
+    pax_ref TEXT DEFAULT 'P1',
+    seg_ref TEXT DEFAULT '',
+    emd_type TEXT DEFAULT 'EMD-A',
+    base_amount REAL DEFAULT 0,
+    currency TEXT DEFAULT 'USD',
+    fop TEXT DEFAULT '',
+    commission TEXT DEFAULT '0',
+    status TEXT DEFAULT 'ACTIVE',
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS emds (
+    emd_number TEXT PRIMARY KEY,
+    airline_prefix TEXT,
+    validating_carrier TEXT,
+    locator TEXT,
+    tsm_num INTEGER,
+    pax_name TEXT,
+    ssr_code TEXT,
+    rfisc TEXT,
+    description TEXT,
+    emd_type TEXT DEFAULT 'EMD-A',
+    amount REAL,
+    currency TEXT,
+    fop TEXT,
+    status TEXT DEFAULT 'OPEN',
+    issue_date TEXT,
+    office_id TEXT,
+    agent_sine TEXT,
+    raw_json TEXT,
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS interline_agreements (
+    validating_carrier TEXT NOT NULL,
+    partner_carrier TEXT NOT NULL,
+    flags TEXT NOT NULL,
+    PRIMARY KEY(validating_carrier, partner_carrier)
+);
+
+CREATE TABLE IF NOT EXISTS emd_ready_carriers (
+    country_code TEXT NOT NULL,
+    carrier TEXT NOT NULL,
+    emd_a INTEGER DEFAULT 1,
+    emd_s INTEGER DEFAULT 1,
+    notes TEXT,
+    PRIMARY KEY(country_code, carrier)
+);
+
+CREATE TABLE IF NOT EXISTS hotel_chains (
+    code TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    group_brand TEXT,
+    policy_summary TEXT
+);
+
+CREATE TABLE IF NOT EXISTS hotels (
+    property_code TEXT PRIMARY KEY,
+    chain_code TEXT NOT NULL,
+    city_code TEXT NOT NULL,
+    name TEXT NOT NULL,
+    address TEXT,
+    phone TEXT,
+    rating TEXT,
+    amenities TEXT,
+    rate_bar REAL,
+    rate_cor REAL,
+    rate_gov REAL,
+    rate_pkg REAL,
+    currency TEXT,
+    cancel_policy TEXT
+);
+
+CREATE TABLE IF NOT EXISTS hotel_bookings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    locator TEXT,
+    conf_code TEXT NOT NULL,
+    property_code TEXT NOT NULL,
+    property_name TEXT,
+    chain_code TEXT,
+    city_code TEXT,
+    check_in TEXT,
+    nights INTEGER,
+    rooms INTEGER DEFAULT 1,
+    rate_code TEXT DEFAULT 'BAR',
+    rate_per_night REAL,
+    total_amount REAL,
+    currency TEXT,
+    guarantee TEXT DEFAULT '',
+    deposit TEXT DEFAULT '',
+    special_request TEXT DEFAULT '',
+    status TEXT DEFAULT 'HK',
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS car_companies (
+    code TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    phone TEXT,
+    coverage_info TEXT,
+    equipment_info TEXT,
+    policy_summary TEXT
+);
+
+CREATE TABLE IF NOT EXISTS car_locations (
+    loc_code TEXT PRIMARY KEY,
+    company_code TEXT NOT NULL,
+    airport_code TEXT NOT NULL,
+    name TEXT,
+    address TEXT,
+    hours TEXT,
+    phone TEXT,
+    tax_pct REAL DEFAULT 10.0,
+    surcharge REAL DEFAULT 20.0,
+    coverage_rate REAL DEFAULT 18.0,
+    currency TEXT DEFAULT 'USD',
+    vehicles_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS car_bookings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    locator TEXT,
+    conf_code TEXT NOT NULL,
+    loc_code TEXT NOT NULL,
+    company_code TEXT,
+    pickup_city TEXT,
+    dropoff_city TEXT,
+    pickup_date TEXT,
+    days INTEGER,
+    arr_times TEXT,
+    sipp_code TEXT,
+    rate_per_day REAL,
+    total_amount REAL,
+    currency TEXT,
+    corp_discount TEXT DEFAULT '',
+    guarantee TEXT DEFAULT '',
+    equipment TEXT DEFAULT '',
+    status TEXT DEFAULT 'HK',
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS car_vouchers (
+    voucher_number TEXT PRIMARY KEY,
+    locator TEXT,
+    seg_num INTEGER,
+    conf_code TEXT,
+    company_code TEXT,
+    value_type TEXT DEFAULT 'FC',
+    amount REAL,
+    currency TEXT,
+    issue_date TEXT,
+    office_id TEXT,
+    agent_sine TEXT,
+    raw_json TEXT,
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS print_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_type TEXT,
+    file_path TEXT,
+    office_id TEXT,
+    agent_sine TEXT,
+    created_at TEXT
+);
 """
 
 
@@ -517,6 +759,23 @@ class LocalDB:
         "fr24_tracks",
         "fr24_raw_responses",
         "command_log",
+        "agents",
+        "tst_history",
+        "ticket_history",
+        "queue_messages",
+        "ancillary_catalog",
+        "tsms",
+        "emds",
+        "interline_agreements",
+        "emd_ready_carriers",
+        "hotel_chains",
+        "hotels",
+        "hotel_bookings",
+        "car_companies",
+        "car_locations",
+        "car_bookings",
+        "car_vouchers",
+        "print_jobs",
     ]
 
     def __init__(self, config: Config):
@@ -540,7 +799,170 @@ class LocalDB:
             "INSERT OR IGNORE INTO meta (key, value, updated_at) VALUES (?, ?, ?)",
             ("office_id", self.config.office_id, now),
         )
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO hotel_chains (code, name, group_brand, policy_summary) VALUES (?,?,?,?)",
+            HOTEL_CHAINS,
+        )
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO hotels (property_code, chain_code, city_code, name, address, phone, rating, amenities, rate_bar, rate_cor, rate_gov, rate_pkg, currency, cancel_policy) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            HOTELS,
+        )
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO car_companies (code, name, phone, coverage_info, equipment_info, policy_summary) VALUES (?,?,?,?,?,?)",
+            CAR_COMPANIES,
+        )
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO car_locations (loc_code, company_code, airport_code, name, address, hours, phone, tax_pct, surcharge, coverage_rate, currency, vehicles_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            CAR_LOCATIONS,
+        )
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO ancillary_catalog (carrier, ssr_code, rfisc, name, price_usd, emd_type, description) VALUES (?,?,?,?,?,?,?)",
+            ANCILLARY_CATALOG,
+        )
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO interline_agreements (validating_carrier, partner_carrier, flags) VALUES (?,?,?)",
+            INTERLINE_AGREEMENTS,
+        )
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO emd_ready_carriers (country_code, carrier, emd_a, emd_s, notes) VALUES (?,?,?,?,?)",
+            EMD_READY_CARRIERS,
+        )
+        # Ensure default configured agent exists locally (password-free unless set)
+        self.conn.execute(
+            "INSERT OR IGNORE INTO agents (agent_id, suffix, display_name, office_id, password_hash, password_salt, created_at, last_login_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (self.config.agent_sine, self.config.agent_duty, "Default Local Agent", self.config.office_id, "", "", now, ""),
+        )
+        # Keep backward-compatible migrations for columns added to existing tables
+        self._safe_add_column("tickets", "orig_ticket_number", "TEXT DEFAULT ''")
+        self._safe_add_column("tickets", "revalidation_count", "INTEGER DEFAULT 0")
         self.conn.commit()
+
+    def _safe_add_column(self, table: str, col: str, col_def: str) -> None:
+        cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if col not in cols:
+            self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
+
+    # --- Agent accounts / local login ---
+
+    @staticmethod
+    def _hash_password(password: str, salt_hex: str) -> str:
+        return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), 100_000).hex()
+
+    def create_agent(
+        self,
+        agent_id: str,
+        suffix: str = "SU",
+        display_name: str = "",
+        office_id: str = "",
+        password: str = "",
+    ) -> dict[str, Any]:
+        aid = agent_id.strip().upper()
+        suf = suffix.strip().upper() or "SU"
+        salt = secrets.token_hex(16) if password else ""
+        pw_hash = self._hash_password(password, salt) if password else ""
+        now = utc_now_iso()
+        self.conn.execute(
+            "INSERT INTO agents (agent_id, suffix, display_name, office_id, password_hash, password_salt, created_at, last_login_at) "
+            "VALUES (?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(agent_id, suffix) DO UPDATE SET "
+            "display_name=COALESCE(NULLIF(excluded.display_name,''), agents.display_name), "
+            "office_id=COALESCE(NULLIF(excluded.office_id,''), agents.office_id), "
+            "password_hash=excluded.password_hash, "
+            "password_salt=excluded.password_salt",
+            (aid, suf, display_name.strip() or aid, (office_id or self.config.office_id).upper(), pw_hash, salt, now, ""),
+        )
+        self.conn.commit()
+        return self.get_agent(aid, suf) or {}
+
+    def get_agent(self, agent_id: str, suffix: str | None = None) -> dict[str, Any] | None:
+        aid = agent_id.strip().upper()
+        if suffix:
+            row = self.conn.execute(
+                "SELECT * FROM agents WHERE agent_id=? AND suffix=?", (aid, suffix.strip().upper())
+            ).fetchone()
+        else:
+            row = self.conn.execute(
+                "SELECT * FROM agents WHERE agent_id=? ORDER BY created_at DESC LIMIT 1", (aid,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def verify_agent(self, agent_id: str, suffix: str, password: str = "") -> tuple[bool, str, dict[str, Any] | None]:
+        ag = self.get_agent(agent_id, suffix)
+        if not ag:
+            return False, "NOT_FOUND", None
+        if ag["password_hash"]:
+            if not password:
+                return False, "PASSWORD_REQUIRED", ag
+            calc = self._hash_password(password, ag["password_salt"])
+            if not hmac.compare_digest(calc, ag["password_hash"]):
+                return False, "INVALID_PASSWORD", ag
+        now = utc_now_iso()
+        self.conn.execute(
+            "UPDATE agents SET last_login_at=? WHERE agent_id=? AND suffix=?",
+            (now, ag["agent_id"], ag["suffix"]),
+        )
+        self.conn.commit()
+        ag["last_login_at"] = now
+        return True, "OK", ag
+
+    def list_agents(self) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT agent_id, suffix, display_name, office_id, CASE WHEN password_hash='' THEN 0 ELSE 1 END AS has_password, created_at, last_login_at "
+            "FROM agents ORDER BY agent_id, suffix"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_agent(self, agent_id: str, suffix: str) -> bool:
+        cur = self.conn.execute(
+            "DELETE FROM agents WHERE agent_id=? AND suffix=?", (agent_id.strip().upper(), suffix.strip().upper())
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    # --- TST / Ticket history & snapshot writers ---
+
+    def log_tst_history(self, locator: str, tst_num: int, action: str, details: str, agent_sine: str, office_id: str) -> None:
+        self.conn.execute(
+            "INSERT INTO tst_history (locator, tst_num, action, details, agent_sine, office_id, timestamp) VALUES (?,?,?,?,?,?,?)",
+            (locator or "", int(tst_num), action.upper(), details, agent_sine, office_id, utc_now_iso()),
+        )
+        self.conn.commit()
+
+    def log_ticket_history(self, ticket_number: str, action: str, details: str, agent_sine: str, office_id: str) -> None:
+        self.conn.execute(
+            "INSERT INTO ticket_history (ticket_number, action, details, agent_sine, office_id, timestamp) VALUES (?,?,?,?,?,?)",
+            (ticket_number, action.upper(), details, agent_sine, office_id, utc_now_iso()),
+        )
+        self.conn.commit()
+
+    def write_emd_snapshot(self, emd_number: str, payload: dict[str, Any]) -> Path | None:
+        if not self.config.auto_snapshot:
+            return None
+        self.config.emds_dir.mkdir(parents=True, exist_ok=True)
+        path = self.config.emds_dir / f"{emd_number}.json"
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return path
+
+    def write_voucher_snapshot(self, voucher_number: str, payload: dict[str, Any]) -> Path | None:
+        if not self.config.auto_snapshot:
+            return None
+        self.config.vouchers_dir.mkdir(parents=True, exist_ok=True)
+        path = self.config.vouchers_dir / f"{voucher_number}.json"
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return path
+
+    def write_print_file(self, report_type: str, content: str, agent_sine: str, office_id: str) -> Path:
+        self.config.prints_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        path = self.config.prints_dir / f"{report_type}_{stamp}.txt"
+        path.write_text(content, encoding="utf-8")
+        self.conn.execute(
+            "INSERT INTO print_jobs (report_type, file_path, office_id, agent_sine, created_at) VALUES (?,?,?,?,?)",
+            (report_type.upper(), str(path), office_id, agent_sine, utc_now_iso()),
+        )
+        self.conn.commit()
+        return path
 
     def set_meta(self, key: str, value: str) -> None:
         self.conn.execute(
@@ -643,6 +1065,114 @@ class LocalDB:
             (q, q, q, q),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def search_car_companies(self, query: str) -> list[dict[str, Any]]:
+        term = query.strip().upper()
+        q = f"%{term}%"
+        rows = self.conn.execute(
+            "SELECT * FROM car_companies WHERE code=? OR UPPER(name) LIKE ? "
+            "ORDER BY CASE WHEN code=? THEN 0 ELSE 1 END, code LIMIT 30",
+            (term, q, term),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def search_hotel_chains(self, query: str) -> list[dict[str, Any]]:
+        term = query.strip().upper()
+        q = f"%{term}%"
+        rows = self.conn.execute(
+            "SELECT * FROM hotel_chains WHERE code=? OR UPPER(name) LIKE ? OR UPPER(group_brand) LIKE ? "
+            "ORDER BY CASE WHEN code=? THEN 0 ELSE 1 END, code LIMIT 30",
+            (term, q, q, term),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def ensure_city_hotels(self, city_code: str, chain_code: str = "") -> list[dict[str, Any]]:
+        """Return hotels for any city/airport code, synthesizing properties dynamically if not seeded."""
+        city = city_code.strip().upper()
+        cc_filt = chain_code.strip().upper()
+        sql = "SELECT * FROM hotels WHERE city_code=?"
+        params: list[Any] = [city]
+        if cc_filt:
+            sql += " AND chain_code=?"
+            params.append(cc_filt)
+        rows = [dict(r) for r in self.conn.execute(sql + " ORDER BY rate_bar ASC", params).fetchall()]
+        if rows:
+            return rows
+        ap = self.get_airport(city)
+        city_name = ap["city"] if (ap and ap["city"]) else city
+        country_code = ap["country_code"] if ap else "US"
+        cur_row = self.conn.execute("SELECT currency FROM countries WHERE code=?", (country_code,)).fetchone()
+        currency = (cur_row["currency"] if cur_row and cur_row["currency"] else "USD").upper()
+        mult_row = self.conn.execute("SELECT rate_to_usd FROM currency_rates WHERE code=?", (currency,)).fetchone()
+        fx = float(mult_row["rate_to_usd"]) if mult_row else 1.0
+        if not mult_row:
+            currency, fx = "USD", 1.0
+        chains = [cc_filt] if cc_filt else ["HL", "MC", "HI"]
+        created: list[dict[str, Any]] = []
+        for idx, ch in enumerate(chains, start=1):
+            ch_row = self.conn.execute("SELECT name FROM hotel_chains WHERE code=?", (ch,)).fetchone()
+            brand = (ch_row["name"].split()[0] if ch_row else ch)
+            prop = f"{ch}{city[:3]}{100 + idx}"
+            base = round((160 + idx * 45) * fx, 0 if currency in {"INR", "JPY", "KRW"} else 2)
+            row_tuple = (
+                prop, ch, city, f"{brand} {city_name} Airport Hotel",
+                f"Airport District, {city_name}", f"+1-555-010-{100 + idx}",
+                "5*" if idx == 2 else "4*", "WIFI,GYM,RESTAURANT,SHUTTLE",
+                base, round(base * 0.84, 2), round(base * 0.78, 2), round(base * 0.92, 2),
+                currency, "CXL 24H PRIOR TO ARRIVAL",
+            )
+            self.conn.execute(
+                "INSERT OR IGNORE INTO hotels (property_code, chain_code, city_code, name, address, phone, rating, amenities, rate_bar, rate_cor, rate_gov, rate_pkg, currency, cancel_policy) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                row_tuple,
+            )
+        self.conn.commit()
+        return [dict(r) for r in self.conn.execute(sql + " ORDER BY rate_bar ASC", params).fetchall()]
+
+    def ensure_city_car_locations(self, airport_code: str, company_code: str = "") -> list[dict[str, Any]]:
+        """Return car rental locations for any airport code, synthesizing dynamically if not seeded."""
+        apt = airport_code.strip().upper()
+        co_filt = company_code.strip().upper()
+        sql = "SELECT * FROM car_locations WHERE airport_code=?"
+        params: list[Any] = [apt]
+        if co_filt:
+            sql += " AND company_code=?"
+            params.append(co_filt)
+        rows = [dict(r) for r in self.conn.execute(sql + " ORDER BY company_code ASC", params).fetchall()]
+        if rows:
+            return rows
+        ap = self.get_airport(apt)
+        city_name = ap["city"] if (ap and ap["city"]) else apt
+        country_code = ap["country_code"] if ap else "US"
+        cur_row = self.conn.execute("SELECT currency FROM countries WHERE code=?", (country_code,)).fetchone()
+        currency = (cur_row["currency"] if cur_row and cur_row["currency"] else "USD").upper()
+        mult_row = self.conn.execute("SELECT rate_to_usd FROM currency_rates WHERE code=?", (currency,)).fetchone()
+        fx = float(mult_row["rate_to_usd"]) if mult_row else 1.0
+        if not mult_row:
+            currency, fx = "USD", 1.0
+        companies = [co_filt] if co_filt else ["ZE", "ZI", "EP"]
+        for co in companies:
+            co_row = self.conn.execute("SELECT name, phone FROM car_companies WHERE code=?", (co,)).fetchone()
+            co_name = co_row["name"] if co_row else co
+            phone = co_row["phone"] if co_row else "+1-800-555-0100"
+            loc_code = f"{co}{apt[:3]}"
+            vehicles = {
+                "ECAR": round(48 * fx, 2),
+                "CCAR": round(62 * fx, 2),
+                "ICAR": round(76 * fx, 2),
+                "SCAR": round(90 * fx, 2),
+                "IFAR": round(102 * fx, 2),
+                "FCAR": round(120 * fx, 2),
+            }
+            self.conn.execute(
+                "INSERT OR IGNORE INTO car_locations (loc_code, company_code, airport_code, name, address, hours, phone, tax_pct, surcharge, coverage_rate, currency, vehicles_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    loc_code, co, apt, f"{co_name} {city_name} Airport",
+                    f"{city_name} Airport Arrivals Terminal", "0600-2330", phone,
+                    12.0, round(22 * fx, 2), round(18 * fx, 2), currency, json.dumps(vehicles),
+                ),
+            )
+        self.conn.commit()
+        return [dict(r) for r in self.conn.execute(sql + " ORDER BY company_code ASC", params).fetchall()]
 
     def upsert_airport(self, data: dict[str, Any], source: str = "FR24") -> None:
         iata = (data.get("iata") or "").upper().strip()

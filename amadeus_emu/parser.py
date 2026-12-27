@@ -86,48 +86,83 @@ def expand_number_list(spec: str) -> list[int]:
 
 def parse_availability(cmd: str) -> dict[str, Any] | None:
     """
-    Parse AN / AD / AA / SN / TN entries:
-    Examples:
+    Parse AN / AD / AE / AA / SN / SD / SE / SA / TN entries with full qualifiers:
       AN15JULDELDXB
-      AN15JULDELDXB/AEK
-      AN15JULDELDXB/AEK,AI/CY
-      AN15JULDELDXB0900/AEK
-      AN15JULDELDXB*20JUL
-      ANDELDXB (defaults to tomorrow)
+      AN/15MARDELLHR (7-day range search)
+      AN15JULDELDXB/AAI,EK  or /A-AI (preferred / excluded carriers)
+      AN15JULDELDXB/FN  /FD  /FC  /O  /B3  /CM  /KC  /XDXB
+      AN15JULDELDXB*22MAR
     """
-    m = re.fullmatch(
-        r"(AN|AD|AA|SN|TN)\s*(\d{1,2}[A-Z]{3}\d{0,2})?([A-Z]{3})([A-Z]{3})(\d{4})?(.*)",
-        cmd.strip().upper(),
+    raw = cmd.strip().upper()
+    m_range = re.fullmatch(
+        r"(AN|AD|AE|AA|SN|SD|SE|SA|TN)/(\d{1,2}[A-Z]{3}\d{0,2})([A-Z]{3})([A-Z]{3})(.*)",
+        raw,
     )
-    if not m:
-        return None
-    verb, date_tok, orig, dest, time_tok, tail = m.groups()
+    seven_day = False
+    if m_range:
+        verb, date_tok, orig, dest, tail = m_range.groups()
+        time_tok = ""
+        seven_day = True
+    else:
+        m = re.fullmatch(
+            r"(AN|AD|AE|AA|SN|SD|SE|SA|TN)\s*(\d{1,2}[A-Z]{3}\d{0,2})?([A-Z]{3})([A-Z]{3})(\d{4})?(.*)",
+            raw,
+        )
+        if not m:
+            return None
+        verb, date_tok, orig, dest, time_tok, tail = m.groups()
+
     dep_date = parse_gds_date(date_tok) if date_tok else (today_ref() + timedelta(days=1))
     if not dep_date:
         return None
 
     return_date: date | None = None
     carriers: list[str] = []
+    exclude_carriers: list[str] = []
     cabin_class: str | None = None
+    booking_classes: list[str] = []
     direct_only = False
+    direct_or_stop = False
+    connecting_only = False
+    online_only = False
+    min_seats = 0
+    via_hub = ""
 
     if tail:
-        # Return date *20JUL
         ret_m = re.search(r"\*(\d{1,2}[A-Z]{3}\d{0,2})", tail)
         if ret_m:
             return_date = parse_gds_date(ret_m.group(1))
+            tail = tail[:ret_m.start()] + tail[ret_m.end():]
         for opt in tail.split("/"):
             o = opt.strip()
             if not o or o.startswith("*"):
                 continue
-            if o.startswith("A") and len(o) >= 3:
-                carriers = [c.strip() for c in o[1:].split(",") if c.strip()]
-            elif o.startswith("C") and len(o) == 2:
-                cabin_class = o[1]
+            if o.startswith("A-"):
+                exclude_carriers.extend([c.strip() for c in o[2:].split(",") if c.strip()][:3])
+            elif o.startswith("A") and len(o) >= 3:
+                carriers.extend([c.strip() for c in o[1:].split(",") if c.strip()][:3])
             elif o == "FN":
                 direct_only = True
+            elif o == "FD":
+                direct_or_stop = True
+            elif o == "FC":
+                connecting_only = True
+            elif o == "O":
+                online_only = True
+            elif re.fullmatch(r"B(\d+)", o):
+                min_seats = int(o[1:])
             elif re.fullmatch(r"K[FYCW]", o):
                 cabin_class = o[1]
+            elif o.startswith("X") and len(o) >= 4:
+                via_hub = o[1:4]
+            elif o.startswith("C") and len(o) >= 2:
+                tok_c = o[1:].replace(",", "")
+                # Single cabin C{F,C,W,Y} vs booking class filter /CM or /CY,M,B
+                if len(tok_c) == 1 and tok_c in {"F", "W", "Y", "C"} and o == f"C{tok_c}":
+                    booking_classes = [tok_c]
+                    cabin_class = cabin_class or tok_c
+                else:
+                    booking_classes = [ch for ch in tok_c if ch.isalpha()][:3]
 
     return {
         "verb": verb,
@@ -139,8 +174,16 @@ def parse_availability(cmd: str) -> dict[str, Any] | None:
         "return_date": return_date,
         "return_date_str": format_gds_date(return_date) if return_date else "",
         "carriers": carriers,
+        "exclude_carriers": exclude_carriers,
         "cabin_class": cabin_class,
+        "booking_classes": booking_classes,
         "direct_only": direct_only,
+        "direct_or_stop": direct_or_stop,
+        "connecting_only": connecting_only,
+        "online_only": online_only,
+        "min_seats": min_seats,
+        "via_hub": via_hub,
+        "seven_day": seven_day,
     }
 
 
@@ -230,39 +273,60 @@ def parse_ss_short(cmd: str) -> dict[str, Any] | None:
     Parse short sell from availability:
       SS1Y1
       SS2J3
-      SS1Y1*11 (round-trip / return leg)
+      SS2ID3  (connecting flight, different classes: I leg 1, D leg 2)
+      SS1K1*12 (round-trip / return leg)
       SS1Y1*Y11
-      SS1YH1 (connecting flights same line count handled)
+      SS1I1/PE (priority waitlist)
     """
     c = cmd.strip().upper()
-    m = re.fullmatch(r"SS\s*(\d+)([A-Z])(\d+)(?:\*([A-Z])?(\d+))?", c)
+    waitlist = False
+    if c.endswith("/PE"):
+        waitlist = True
+        c = c[:-3].strip()
+    m = re.fullmatch(r"SS\s*(\d+)([A-Z])([A-Z])?(\d+)(?:\*([A-Z])?(\d+))?", c)
     if not m:
         return None
-    seats, rbd, line1, rbd2, line2 = m.groups()
+    seats, rbd1, rbd2_conn, line1, rbd_ret, line2 = m.groups()
+    legs: list[tuple[int, str]]
+    if rbd2_conn and not line2:
+        # SS2ID3 -> sell line 3 in rbd1, next line 4 (if conn) in rbd2_conn
+        legs = [(int(line1), rbd1), (int(line1) + 1, rbd2_conn)]
+        conn_diff = True
+    else:
+        legs = [(int(line1), rbd1)] + ([(int(line2), rbd_ret or rbd1)] if line2 else [])
+        conn_diff = False
     return {
         "mode": "short",
         "seats": int(seats),
-        "legs": [(int(line1), rbd)] + ([(int(line2), rbd2 or rbd)] if line2 else []),
+        "legs": legs,
+        "waitlist": waitlist,
+        "conn_diff": conn_diff,
     }
 
 
 def parse_ss_long(cmd: str) -> dict[str, Any] | None:
     """
-    Parse long sell:
+    Parse long sell including GK (ghost), PK (passive), NN/HN (group):
       SS EK001 Y 15JUL DXBLHR 1
-      SS EK1Y15JULDXBLHR1
+      SSAI101Y15MARBOMDEL1
+      SSAI302Y15MARDELBOMGK1
+      SSUA293T25DECMEXLAXPK1
+      SSAI101G15MARBOMDELNN15
     """
     c = cmd.strip().upper()
     m = re.fullmatch(
-        r"SS\s*([A-Z0-9]{2})\s*(\d{1,4})\s*([A-Z])\s*(\d{1,2}[A-Z]{3}\d{0,2})\s*([A-Z]{3})([A-Z]{3})\s*(?:NN|HK|LL)?(\d+)",
+        r"SS\s*([A-Z0-9]{2})\s*(\d{1,4})\s*([A-Z])\s*(\d{1,2}[A-Z]{3}\d{0,2})\s*([A-Z]{3})([A-Z]{3})\s*(NN|HK|LL|GK|PK|HN|HL)?(\d+)",
         c,
     )
     if not m:
         return None
-    airline, fnum, rbd, d_tok, orig, dest, seats = m.groups()
+    airline, fnum, rbd, d_tok, orig, dest, act_code, seats = m.groups()
     dep_date = parse_gds_date(d_tok)
     if not dep_date:
         return None
+    status = act_code or "HK"
+    if status == "NN":
+        status = "HN"
     return {
         "mode": "long",
         "airline": airline,
@@ -273,6 +337,8 @@ def parse_ss_long(cmd: str) -> dict[str, Any] | None:
         "origin": orig,
         "dest": dest,
         "seats": int(seats),
+        "action_code": act_code or "HK",
+        "status_code": status,
     }
 
 

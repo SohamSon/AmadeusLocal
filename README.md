@@ -100,8 +100,12 @@ Type `HE` (or `HE <TOPIC>`) inside the terminal for full syntax help:
 - **Queues:** `QT`, `QTQ`, `QS`, `QN`, `QD`, `QE`, `QI`, `QU`, `QX`, `QR`
 - **Profiles:** `PL`, `PD`, `PC`, `PT`
 - **Encoding / Decoding / Utilities:** `DAN`, `DAC`, `DNA`, `DNE`, `DC`, `DNS`, `DD`, `DM`, `DF`, `FQC`, `TI`/`TIM`, `GG`
-- **Work Areas & Session:** `JI`, `JO`, `JD`, `JB`, `JU`, `JM`, `JMA`–`JMF`, `JMB`, `THEME`, `CLS`, `EXIT`/`QUIT`
+- **Work Areas, Local Logins & GUI:** `JI`, `JO`, `JD`, `JB`, `JU`, `JM`, `JMA`–`JMF`, `JMB`, `AGENT LIST|CREATE|DELETE`, `GUI` (graphical browser for PNRs, E-Tickets, EMDs/TSMs, Refunds/Voids, Car Vouchers, Hotels/Cars, Sales Journal, Saved Files & Agents), `NET SYNC`, `THEME`, `CLS`, `EXIT`/`QUIT`
+- **Hotels (17) & Car Rentals (15):** `HL`, `HA`, `HF`, `HFS`, `HP`, `RTSVCH`, `HS` (`/G`, `/DP`, `/SI`), `GGHTL`, `HEHTL`, `CL`, `CA`, `CAS`, `CR`, `RTSVCC`, `CPO`, `CS` (`/G`, `/SQ`), `CVP`, `GGCAR`
+- **EMDs/TSMs & ATC Exchange/Refund:** `FXK`, `FXG`, `TTM`, `TQM`, `TMC`, `TMI`, `TMX`, `EGVD`, `EWD`, `TGAD`, `FXF`, `FXQ`, `FXE`, `FXO`, `FXI`, `TQR`, `TTP/ETRV`, `TTP/EXCH`, `TTP/J`, `TTP/TTM`, `TTP/ITR-EMLA`, `TRFU`, `TRFT`, `TRFIG`, `TRF/L/ATC`, `TWH`, `TTH`, `TJS`, `TJP`
 - **FR24 & Local DB:** `FR24 STATUS|KEY|ENV|USAGE|LIVE|SUMMARY|TRACK|AIRPORT|AIRLINE|SYNC|IMPORT`, `DB STATUS|PATH|LIST|SHOW|EXPORT|BACKUP`
+
+Launch the graphical local records viewer anytime with `python amadeus.py --gui` (or type `GUI` inside the console). Optional live FX rates refresh via `NET SYNC` (`AMADEUS_LIVE_NETWORK=1` enables auto-sync on `FQC`) and optional SMTP email delivery for `TTP/ITR-EMLA` uses `AMADEUS_SMTP_*` variables (always archiving a local `.eml` receipt under `data/emails/`).
 
 ## Local Storage Layout
 
