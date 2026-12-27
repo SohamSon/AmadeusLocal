@@ -603,11 +603,12 @@ class LocalDB:
         return dict(row) if row else None
 
     def search_airports(self, query: str) -> list[dict[str, Any]]:
-        q = f"%{query.strip().upper()}%"
+        term = query.strip().upper()
+        q = f"%{term}%"
         rows = self.conn.execute(
             "SELECT * FROM airports WHERE UPPER(city) LIKE ? OR UPPER(name) LIKE ? OR iata LIKE ? OR icao LIKE ? "
-            "ORDER BY CASE WHEN UPPER(city)=? THEN 0 ELSE 1 END, iata LIMIT 30",
-            (q, q, q, q, query.strip().upper()),
+            "ORDER BY CASE WHEN iata=? THEN 0 WHEN icao=? THEN 1 WHEN UPPER(city)=? THEN 2 ELSE 3 END, iata LIMIT 30",
+            (q, q, q, q, term, term, term),
         ).fetchall()
         return [dict(r) for r in rows]
 

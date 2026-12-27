@@ -41,7 +41,7 @@ Optional CLI flags (works with both `amadeus` and `python amadeus.py`):
 
 ## Flightradar24 API Setup (Optional)
 
-The emulator works **100% offline out of the box** using 115 seeded global airports, 64 airlines, 28 aircraft types, 123 curated routes/schedules, dynamic route generation, fares, MCT rules, and Timatic stubs.
+The emulator works **100% offline out of the box** using 7,964 seeded global IATA airports across 233 countries/territories, 64 airlines, 28 aircraft types, 123 curated routes/schedules, dynamic route generation, fares, MCT rules, and Timatic stubs. (Extended airport dataset sourced from `mborsetti/airportsdata` under the MIT License, which includes data from `mwgg/Airports`; country names/regions from OurAirports `countries.csv`, Public Domain; ISO-4217 currencies from `datasets/country-codes`, ODC-PDDL.)
 
 To pull data from the **official Flightradar24 API v1** (`https://fr24api.flightradar24.com/api`):
 

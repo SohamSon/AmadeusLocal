@@ -259,6 +259,65 @@ class AmadeusEmulatorTests(unittest.TestCase):
         self.assertNotIn("test-sandbox-key-123456", out)
         self.assertIn("test...3456", out)
 
+    def test_expanded_airports_and_backfill(self) -> None:
+        from amadeus_emu.seed_data import AIRPORTS, COUNTRIES
+
+        self.assertEqual(len(AIRPORTS), 7964)
+        self.assertEqual(len({a[0] for a in AIRPORTS}), 7964)
+        self.assertEqual(len(COUNTRIES), 233)
+        self.assertEqual(len({c[0] for c in COUNTRIES}), 233)
+
+        # Exact IATA prioritized in DAN search even with 7,964 airports
+        out, ok = self.engine.execute_line("DAN SIN")
+        self.assertTrue(ok, out)
+        self.assertTrue(out.splitlines()[1].startswith("A   SIN "), out)
+
+        # DAC, DC, DD, and dynamic routing on newly added airports
+        for cmd, expected in [
+            ("DAC IXC", "CHANDIGARH"),
+            ("DAC CHY", "CHY/AGGC  CHOISEUL BAY AIRPORT"),
+            ("DC IS", "ISK"),
+            ("DD ANC", "AMERICA/ANCHORAGE"),
+            ("DD KEF", "ATLANTIC/REYKJAVIK"),
+            ("AN15JULANCKEF", "ANC"),
+        ]:
+            out, ok = self.engine.execute_line(cmd)
+            self.assertTrue(ok, f"Failed {cmd}: {out}")
+            self.assertIn(expected, out.upper(), f"Missing {expected} in {cmd}:\n{out}")
+
+        # Backfill upgrades a legacy 115-airport DB while preserving FR24 overrides
+        legacy_dir = self.tmp / "legacy"
+        legacy_cfg = Config(
+            data_dir=legacy_dir,
+            db_path=legacy_dir / "amadeus.db",
+            env_path=legacy_dir / ".env",
+            theme="plain",
+        )
+        legacy_db = LocalDB(legacy_cfg)
+        try:
+            legacy_db.conn.executemany(
+                "INSERT INTO airports (iata, icao, name, city, country, country_code, lat, lon, elevation_ft, timezone, source, raw_json, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                [
+                    (a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], "SIM", "{}", "2026-01-01T00:00:00Z")
+                    for a in AIRPORTS[:115]
+                ],
+            )
+            legacy_db.conn.execute(
+                "UPDATE airports SET name='Custom FR24 Delhi', source='FR24-LIVE' WHERE iata='DEL'"
+            )
+            legacy_db.conn.commit()
+            self.assertEqual(legacy_db.conn.execute("SELECT COUNT(*) FROM airports").fetchone()[0], 115)
+
+            seed_database(legacy_db)
+            self.assertEqual(legacy_db.conn.execute("SELECT COUNT(*) FROM airports").fetchone()[0], 7964)
+            self.assertEqual(legacy_db.conn.execute("SELECT COUNT(*) FROM countries").fetchone()[0], 233)
+            del_row = legacy_db.get_airport("DEL")
+            self.assertEqual(del_row["name"], "Custom FR24 Delhi")
+            self.assertEqual(del_row["source"], "FR24-LIVE")
+        finally:
+            legacy_db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

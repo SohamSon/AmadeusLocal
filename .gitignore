@@ -1,0 +1,14 @@
+# Secrets & local runtime data
+.env
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Packaging & caches
+build/
+dist/
+*.egg-info/
+__pycache__/
+*.pyc
+.pytest_cache/

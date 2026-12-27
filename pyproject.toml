@@ -10,6 +10,11 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/SohamSon/AmadeusLocal"
+Repository = "https://github.com/SohamSon/AmadeusLocal"
+Issues = "https://github.com/SohamSon/AmadeusLocal/issues"
+
 [project.optional-dependencies]
 color = ["colorama>=0.4.6"]
 
